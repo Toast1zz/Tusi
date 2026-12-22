@@ -398,6 +398,7 @@ struct TranslatorView: View {
                     .scrollContentBackground(.hidden)
                     .scrollDisabled(height <= maxInputHeight)
                     .focused($inputFocused)
+                    .accessibilityLabel(L("输入中文或任意语言"))
                     // The inset is bottom-only: a top inset would push the text below its
                     // placeholder, which is a sibling and has no safe area.
                     .lineGridScroll(step: editorLineStep, trailingGap: editorLineGap,
@@ -1019,11 +1020,10 @@ struct TranslatorView: View {
 
     // MARK: - Bottom bar
 
-    /// Translation parameters on the left; the panel's own controls on the right — the pin,
-    /// a window toggle, set a little apart from history and settings, which change what
-    /// the panel shows. Nothing here changes with the state of a translation, so the row
-    /// never moves. Every control lives here, so the reading area above keeps equal
-    /// margins on both sides.
+    /// Translation parameters on the left; the panel's own controls on the right, evenly
+    /// spaced. Nothing here changes with the state of a translation, so the row never
+    /// moves. Every control lives here, so the reading area above keeps equal margins on
+    /// both sides.
     private var bottomBar: some View {
         HStack(spacing: 8) {
             DirectionChip(
@@ -1053,9 +1053,6 @@ struct TranslatorView: View {
             ) {
                 panelState.pinned.toggle()
             }
-            // A wider gap than the 8pt between history and settings: a different kind of
-            // control, grouped by space rather than by a divider.
-            .padding(.trailing, 6)
 
             BarIconButton(
                 systemName: "clock",
@@ -1082,8 +1079,10 @@ private struct HistoryRecordRow: View {
     @State private var hovering = false
 
     private var tooltip: String {
+        // A glance, not the document: a click restores the whole record.
+        func excerpt(_ text: String) -> String { text.count > 300 ? text.prefix(300) + "…" : text }
         var value = record.timestamp.formatted(date: .abbreviated, time: .shortened)
-            + "\n\n\(record.input)\n\n\(record.output)"
+            + "\n\n\(excerpt(record.input))\n\n\(excerpt(record.output))"
         if record.isTruncated {
             value += "\n\n" + L("历史仅保留部分内容")
         }

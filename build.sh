@@ -9,6 +9,19 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
+# Checked before anything is built: a typo ("instal") used to build, sign, do nothing
+# else and still report success.
+for arg in "$@"; do
+    case "$arg" in
+        install|release|keychain-unpin|--open) ;;
+        *)
+            echo "未知参数: $arg" >&2
+            echo "用法: ./build.sh [install] [--open] [keychain-unpin]  |  ./build.sh release" >&2
+            exit 2
+            ;;
+    esac
+done
+
 ARCH_MODE="${TUSI_ARCH:-native}"
 if [[ "${1:-}" == "release" ]]; then
     ARCH_MODE=release

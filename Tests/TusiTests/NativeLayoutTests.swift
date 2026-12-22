@@ -654,6 +654,89 @@ final class NativeLayoutTests: IsolatedPersistenceTestCase {
         XCTAssertEqual(window.frame.height, populated.height, accuracy: 1)
     }
 
+    /// Forward is always leftwards and back always rightwards, on every level. Settings used
+    /// to leave to the right for its own subpages and come back from there, against them.
+    func testPagesMoveInOneDirectionOnEveryLevel() async throws {
+        let settings = isolatedSettings(), state = PanelState()
+        let engine = TranslationEngine(settings: settings, storage: TranslationStorage(read: { _ in nil }, write: { _, _ in }))
+        let window = NSWindow(contentRect: NSRect(x: 200, y: 200, width: 470, height: 460), styleMask: [.borderless],
+                              backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let host = NSHostingView(rootView: RootView(onHeightChange: { _ in })
+            .environmentObject(engine).environmentObject(settings).environmentObject(state)
+            .environmentObject(UpdateChecker(preview: true)))
+        window.contentView = host
+        window.orderFrontRegardless()
+        defer { window.close() }
+        // The category tabs are a native control, so their place in the window is where the
+        // Settings page really is at any moment.
+        func settingsX() -> CGFloat? {
+            func find(_ view: NSView) -> NSSegmentedControl? {
+                (view as? NSSegmentedControl) ?? view.subviews.lazy.compactMap(find).first
+            }
+            return find(host).map { $0.convert($0.bounds, to: nil).midX }
+        }
+        func positions(_ change: () -> Void) async throws -> [CGFloat] {
+            change()
+            var seen: [CGFloat] = []
+            for _ in 0..<45 {
+                try await Task.sleep(for: .milliseconds(8))
+                if let x = settingsX() { seen.append(x) }
+            }
+            return seen
+        }
+        try await Task.sleep(for: .milliseconds(200))
+        let center: CGFloat = 235
+        func assertStays(_ side: String, _ seen: [CGFloat], line: UInt = #line, _ holds: (CGFloat) -> Bool) {
+            XCTAssertTrue(seen.contains { abs($0 - center) > 20 }, "The move must be observable", line: line)
+            XCTAssertTrue(seen.allSatisfy { abs($0 - center) <= 1 || holds($0) }, "\(side): \(seen.map { Int($0) })", line: line)
+        }
+        assertStays("in from the right", try await positions { state.showSettings = true }) { $0 > center }
+        assertStays("out to the left", try await positions { state.showServiceDetail = true }) { $0 < center }
+        assertStays("back from the left", try await positions { state.showServiceDetail = false }) { $0 < center }
+        assertStays("out to the left", try await positions { state.showShortcuts = true }) { $0 < center }
+        assertStays("back from the left", try await positions { state.showShortcuts = false }) { $0 < center }
+        assertStays("out to the right", try await positions { state.showSettings = false }) { $0 > center }
+    }
+
+    /// Pin, history, settings. An extra gap after the pin, meant to set it apart, only looked
+    /// like a mistake.
+    func testTrailingToolbarButtonsAreEvenlySpaced() async throws {
+        let engine = TranslationEngine(settings: isolatedSettings(), storage: TranslationStorage(read: { _ in nil }, write: { _, _ in }))
+        let existing = Set(NSApplication.shared.windows.map(ObjectIdentifier.init))
+        let controller = PanelController(engine: engine, settings: isolatedSettings(), panelState: PanelState(),
+                                         updateChecker: UpdateChecker(preview: true), statusItem: nil)
+        let window = try XCTUnwrap(NSApp.windows.first { !existing.contains(ObjectIdentifier($0)) && $0 is FloatingPanel })
+        window.alphaValue = 0
+        window.appearance = NSAppearance(named: .aqua)
+        window.orderBack(nil)
+        defer { controller.hide() }
+        try await Task.sleep(for: .milliseconds(600))
+        let view = try XCTUnwrap(window.contentView)
+        view.layoutSubtreeIfNeeded()
+        let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+        view.cacheDisplay(in: view.bounds, to: bitmap)
+        let scale = CGFloat(bitmap.pixelsWide) / view.bounds.width
+        let band = max(0, bitmap.pixelsHigh - Int(36 * scale))..<bitmap.pixelsHigh
+        func hasInk(_ x: Int) -> Bool {
+            band.contains { y in
+                guard let c = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB), c.alphaComponent > 0.8 else { return false }
+                return min(c.redComponent, c.greenComponent, c.blueComponent) < 0.65
+            }
+        }
+        // Columns of ink, joined across the thin gaps inside one glyph.
+        var glyphs: [ClosedRange<Int>] = []
+        for x in Int(300 * scale)..<Int((view.bounds.width - 6) * scale) where hasInk(x) {
+            if let last = glyphs.last, CGFloat(x - last.upperBound) < 6 * scale {
+                glyphs[glyphs.count - 1] = last.lowerBound...x
+            } else { glyphs.append(x...x) }
+        }
+        XCTAssertEqual(glyphs.count, 3)
+        guard glyphs.count == 3 else { return }
+        let centers = glyphs.map { CGFloat($0.lowerBound + $0.upperBound) / 2 / scale }
+        XCTAssertEqual(centers[1] - centers[0], centers[2] - centers[1], accuracy: 1)
+    }
+
     func testHistoryToggleKeepsToolbarGlyphsOnSameRow() async throws {
         let settings = isolatedSettings()
         settings.autoCopy = false

@@ -2,6 +2,42 @@
 
 All notable changes to Tusi are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Security
+
+- Requests are no longer written to disk. Earlier versions used the system's default URL cache, which kept some translation requests — API key and source text included — unencrypted in `~/Library/Caches/com.tusi.app`, even with history turned off. The leftover cache is deleted at the first launch of this version.
+
+### Added
+
+- Services on this Mac (`localhost`) accept an optional API key, for local proxies such as one-api and LiteLLM. A key saved for a remote service is never sent to a local one.
+- Ollama, LM Studio, and other local servers work in the local slot without the managed llama-server.
+- Opening Tusi again from Finder, Launchpad, or Spotlight shows the panel.
+
+### Changed
+
+- Smart tone sends Jev the first 2,000 characters instead of the whole text.
+- With a pinned panel in the background, the summon shortcut focuses it instead of hiding it.
+- The pin, history, and settings buttons are evenly spaced.
+- Page changes move the same way on every level: forward to the left, back to the right. Settings used to leave to the right for its own subpages. The page leaving fades early and the one arriving stays solid, so their text no longer overlaps, and Settings opens with less of a hitch because only the visible tab is built first.
+- Binding Space, punctuation, Delete, or Shift with a letter to a shortcut asks for confirmation, as letters and digits already did.
+
+### Fixed
+
+- Models that reject a custom `temperature` (OpenAI's reasoning models) work: the request is repeated once without it, and that is remembered.
+- Reasoning models no longer time out while they are still thinking.
+- Streams from Azure OpenAI and GitHub Models (a leading chunk without choices), Together (`eos`), and gateways with unusual `usage` fields are accepted, and structured output also falls back to plain text on HTTP 422.
+- A base URL that answers with a web page is reported as such instead of as an interrupted connection, and more error formats are readable.
+- A fast stream no longer fails when the interface is briefly busy.
+- Pressing Return while translating no longer sends the same text twice, and a translation stopped before any output no longer restarts when the tone changes.
+- Chinese text containing a few Japanese or Korean characters is detected as Chinese, and English text about a Korean word as English.
+- Inch and foot marks and HTML attributes keep their straight quotes.
+- Automatic update checks run every six hours; they ran about every twelve.
+- Choosing Settings from the menu no longer moves a panel you dragged elsewhere.
+- Launch at Login follows changes made in System Settings, damaged shortcut preferences no longer crash the app at launch, and shortcuts with Shift show the key rather than the shifted character.
+- VoiceOver can clear and restore shortcuts, and reads the name of the input box.
+- The tone selector and the route choice in Settings slide one glass pill again instead of flashing a second one, and the label left behind fades to gray instead of turning black first.
+
 ## [1.21.1] - 2026-11-25
 
 ### Changed

@@ -22,7 +22,7 @@ enum FailureKind: Equatable {
             switch translationError {
             case .emptyKey, .localModelUnavailable:
                 return .notConfigured
-            case .invalidURL, .insecureURL, .invalidResponse:
+            case .invalidURL, .insecureURL, .invalidResponse, .webPage:
                 return .configuration
             case .truncatedStream, .watchdogTimeout:
                 return .transient

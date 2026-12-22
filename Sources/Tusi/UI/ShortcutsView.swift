@@ -91,13 +91,13 @@ struct ShortcutsView: View {
 
     // MARK: - Bare-key confirmation
 
-    /// The second yes for a shortcut with no modifier. Says which key and what it costs,
+    /// The second yes for a shortcut on a typing key. Says which key and what it costs,
     /// in that order, because the key is what the user just pressed and the cost is what
     /// they don't yet know.
     private func bareShortcutConfirmation(_ pending: PanelState.PendingShortcut) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(String(
-                format: L("「%@」没有修饰键：绑定后在输入框里就打不出这个字符了"),
+                format: L("「%@」是打字用的键：绑定后在输入框里就不起作用了"),
                 pending.combo.display
             ))
             .fixedSize(horizontal: false, vertical: true)
@@ -132,6 +132,15 @@ struct ShortcutsView: View {
 
     // MARK: - Rows
 
+    private func clear(_ action: ShortcutAction) {
+        settings.clearShortcut(for: action)
+        panelState.shortcutError = nil
+    }
+
+    private func restore(_ action: ShortcutAction) {
+        panelState.shortcutError = settings.restoreShortcut(action)
+    }
+
     private func shortcutRow(_ action: ShortcutAction) -> some View {
         let recording = panelState.recordingShortcut == action
         let combo = settings.shortcut(action)
@@ -146,8 +155,7 @@ struct ShortcutsView: View {
 
             if combo != nil && !recording {
                 Button {
-                    settings.clearShortcut(for: action)
-                    panelState.shortcutError = nil
+                    clear(action)
                 } label: {
                     Image(systemName: "xmark.circle")
                         .font(Theme.caption)
@@ -155,14 +163,14 @@ struct ShortcutsView: View {
                 }
                 .buttonStyle(.plain)
                 .help(L("清除此快捷键"))
-                .accessibilityLabel(L("清除此快捷键"))
+                .accessibilityHidden(true)
                 .opacity(revealed ? 1 : 0)
                 .allowsHitTesting(revealed)
             }
 
             if !isDefault && !recording {
                 Button {
-                    panelState.shortcutError = settings.restoreShortcut(action)
+                    restore(action)
                 } label: {
                     Image(systemName: "arrow.uturn.backward")
                         .font(Theme.caption)
@@ -173,7 +181,7 @@ struct ShortcutsView: View {
                 // key SwiftUI would auto-generate for an interpolated LocalizedStringKey
                 // by hand (in Localizable.strings) is easy to get subtly wrong.
                 .help(String(format: L("恢复默认 %@"), action.defaultCombo.display))
-                .accessibilityLabel(String(format: L("恢复默认 %@"), action.defaultCombo.display))
+                .accessibilityHidden(true)
                 .opacity(revealed ? 1 : 0)
                 .allowsHitTesting(revealed)
             }
@@ -208,6 +216,17 @@ struct ShortcutsView: View {
             }
             .buttonStyle(.plain)
             .help(recording ? "按 Esc 取消" : "点击后按下新的组合键")
+            .accessibilityLabel("\(action.label), \(recording ? L("按下新快捷键…") : (combo?.display ?? L("未绑定")))")
+            // The two hover buttons are invisible until pointed at, so VoiceOver gets
+            // them as actions of the row's one permanent control.
+            .accessibilityActions {
+                if combo != nil && !recording {
+                    Button(L("清除此快捷键")) { clear(action) }
+                }
+                if !isDefault && !recording {
+                    Button(String(format: L("恢复默认 %@"), action.defaultCombo.display)) { restore(action) }
+                }
+            }
         }
         .padding(.vertical, 4)
         .contentShape(Rectangle())

@@ -29,6 +29,11 @@ struct ProfileDraft: Equatable {
         Self.carry(\.model, from: self, into: &result)
         Self.carry(\.providerOrder, from: self, into: &result)
         Self.carry(\.outputProtocolPreference, from: self, into: &result)
+        // The stored key belongs to the remote service this page pointed at. It must not
+        // follow the address to a server on this Mac, not even for a connection test.
+        if stored.config.requiresAuth, !result.config.requiresAuth, edited.apiKey == base.apiKey {
+            result.apiKey = ""
+        }
         return result
     }
 

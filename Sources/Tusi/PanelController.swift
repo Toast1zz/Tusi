@@ -239,8 +239,21 @@ final class PanelController: NSObject, NSWindowDelegate {
         }
     }
 
+    /// The global hotkey. A pinned panel can be visible while the user works elsewhere, and
+    /// then the hotkey means "let me type here", not "go away".
+    func summon() {
+        if panel.isVisible, !panel.isKeyWindow {
+            show()
+        } else {
+            toggle()
+        }
+    }
+
     func show() {
-        position()
+        // A panel already on screen only needs focus: it may have been dragged somewhere on
+        // purpose, and fading it in again would be a flash.
+        let appearing = !panel.isVisible
+        if appearing { position() }
         panel.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         // Fade in only (see `Theme.panelAppearDuration`): a dismissal should feel like the
@@ -248,7 +261,7 @@ final class PanelController: NSObject, NSWindowDelegate {
         // NSWorkspace because there is no SwiftUI environment here.
         if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
             panel.alphaValue = 1
-        } else {
+        } else if appearing {
             panel.alphaValue = 0
             // motion-exception: the window's own alphaValue, which no SwiftUI view owns.
             NSAnimationContext.runAnimationGroup { context in
@@ -264,7 +277,7 @@ final class PanelController: NSObject, NSWindowDelegate {
 
         if !hasShownOnce {
             hasShownOnce = true
-            if !settings.isConfigured {
+            if settings.needsSetup {
                 panelState.showSettings = true
             }
         }
@@ -667,14 +680,18 @@ final class PanelController: NSObject, NSWindowDelegate {
         }
     }
 
-    /// Whether a recorded combo would consume a character the user still needs for
-    /// typing, and therefore has to be confirmed rather than bound on the spot. Only
-    /// modifier-less letters and digits qualify: Return, Esc and the arrow keys are not
-    /// characters anyone types into the input box, and the global hotkey already refuses
-    /// bare keys outright. Static and pure so the rule can be tested without an NSEvent.
+    /// Whether a recorded combo would take away a key the user still needs for typing, and
+    /// therefore has to be confirmed rather than bound on the spot: anything that inserts
+    /// a character (Space, punctuation and Shift+letter included) or deletes one. Return,
+    /// Esc, the arrows and the function keys type nothing, and the global hotkey already
+    /// refuses bare keys outright. Static and pure so it can be tested without an NSEvent.
     static func needsBareKeyConfirmation(action: ShortcutAction, modifiers: UInt, characters: String?) -> Bool {
-        guard !action.requiresModifier, modifiers == 0, let characters else { return false }
-        return characters.rangeOfCharacter(from: .alphanumerics) != nil
+        guard !action.requiresModifier,
+              NSEvent.ModifierFlags(rawValue: modifiers).subtracting(.shift).isEmpty,
+              let scalar = characters?.unicodeScalars.first else { return false }
+        // AppKit reports arrows, Home, F1… as private-use characters; ⌦ is one of them.
+        if (0xF700...0xF8FF).contains(scalar.value) { return Int(scalar.value) == NSDeleteFunctionKey }
+        return scalar.value >= 0x20
     }
 
     /// Validates a recorded keystroke and, if it passes, binds it to the action. Rejections
@@ -691,12 +708,15 @@ final class PanelController: NSObject, NSWindowDelegate {
             }
         }
 
+        // What is printed on the key. `charactersIgnoringModifiers` still applies Shift,
+        // which labelled ⇧⌘1 as "⇧⌘!".
+        let characters = event.characters(byApplyingModifiers: []) ?? event.charactersIgnoringModifiers
         let combo = KeyCombo(
             keyCode: event.keyCode,
             modifiers: flags.rawValue,
             display: KeyCombo.describe(
                 keyCode: event.keyCode,
-                characters: event.charactersIgnoringModifiers,
+                characters: characters,
                 flags: flags
             )
         )
@@ -708,14 +728,14 @@ final class PanelController: NSObject, NSWindowDelegate {
 
         panelState.recordingShortcut = nil
         panelState.shortcutError = nil
-        // A bare letter/digit shortcut takes that character away from typing — inside
-        // the panel, the input box is exactly where it would have been typed. That is
+        // A typing key bound to a shortcut stops typing — inside the panel, the input box
+        // is exactly where it would have been used. That is
         // worth a second yes rather than a notice under an already-applied binding: hold
         // it, explain it, and let the user decide (see PanelState.pendingBareShortcut).
         if Self.needsBareKeyConfirmation(
             action: action,
             modifiers: combo.modifiers,
-            characters: event.charactersIgnoringModifiers
+            characters: characters
         ) {
             panelState.pendingBareShortcut = PanelState.PendingShortcut(action: action, combo: combo)
             return

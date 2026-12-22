@@ -4,8 +4,8 @@ import Foundation
 ///
 /// The system prompt already asks for typographic punctuation, but cheap models comply
 /// unevenly, so the result is normalized here too — a deterministic pass is the only way
-/// to actually guarantee it. Text inside code spans and fenced blocks is left byte-exact:
-/// curly quotes there would break the code the translation is trying to preserve.
+/// to actually guarantee it. Text inside code spans, fenced blocks and HTML tags is left
+/// byte-exact: curly quotes there would break the code the translation is trying to preserve.
 enum SmartQuotes {
     /// A contiguous run of backticks, located up front so unpaired runs can be told
     /// apart from genuine code delimiters.
@@ -53,6 +53,11 @@ enum SmartQuotes {
 
             let next: Character? = index + 1 < characters.count ? characters[index + 1] : nil
             switch character {
+            // 6" pipe, 6'2": inches and feet, not quotation.
+            case "\"" where !doubleIsOpen && previous?.isNumber == true && !(next.map { $0.isLetter || $0.isNumber } ?? false),
+                 "'" where previous?.isNumber == true && next?.isNumber == true:
+                result.append(character)
+                previous = character
             case "\"":
                 let opening = !doubleIsOpen
                 doubleIsOpen = opening
@@ -145,10 +150,25 @@ enum SmartQuotes {
                         index += 1
                     }
                 }
+                protectTags(in: characters, from: start, to: end, flags: &flags)
             }
             start = next
         }
         return flags
+    }
+
+    /// `<a href="x">` on one line. "a < b" is not a tag: a name has to follow the bracket.
+    private static func protectTags(in characters: [Character], from start: Int, to end: Int, flags: inout [Bool]) {
+        var index = start
+        while index < end {
+            guard characters[index] == "<", index + 1 < end,
+                  characters[index + 1].isASCII, characters[index + 1].isLetter,
+                  let close = characters[(index + 1)..<end].firstIndex(where: { $0 == ">" || $0 == "<" }),
+                  characters[close] == ">"
+            else { index += 1; continue }
+            for position in index...close { flags[position] = true }
+            index = close + 1
+        }
     }
 
     private static func isLatinWordChar(_ character: Character) -> Bool {

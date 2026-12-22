@@ -58,8 +58,10 @@ Download from [Releases](../../releases):
 - `Tusi-arm64.zip` — Apple Silicon
 - `Tusi-universal.zip` — Apple Silicon + Intel
 
-Unzip and move `Tusi.app` to Applications. On first launch, if Gatekeeper
-blocks it (the app is not notarized), right-click the app and choose Open.
+Unzip and move `Tusi.app` to Applications. The app is not notarized, so Gatekeeper
+blocks the first launch: try to open it once, then go to System Settings → Privacy &
+Security and choose Open Anyway. On macOS 14 you can also right-click the app and choose
+Open.
 
 ## Configuration
 
@@ -69,7 +71,8 @@ own page. For an online profile, enter:
 
 - Base URL, e.g. `https://api.deepseek.com` or `https://openrouter.ai/api/v1`
 - Model, e.g. `deepseek-flash`
-- API key
+- API key. Optional when the address is on this Mac (`localhost`); fill it in for a local
+  proxy that wants one, such as one-api or LiteLLM
 - Provider preference order (optional, under Advanced) — OpenRouter's
   `provider.order`, e.g. `novita`. It is a preference, not a restriction:
   OpenRouter may still fall back to a provider you did not list.
@@ -79,8 +82,11 @@ through an existing `~/Library/LaunchAgents/com.tusi.llamaserver.plist` service
 bound to `127.0.0.1:8080`. Disabling the managed model unloads it without
 deleting its files or selection. Choosing another model while disabled saves that
 choice without starting the service; switching while enabled unloads the previous
-process first. The runtime and model files must already be installed. Other local
-servers can be configured manually under Advanced.
+process first. The runtime and model files must already be installed.
+
+Ollama, LM Studio, and other local servers do not need that managed service: enter the
+address and model under Advanced and turn the switch on. You start and stop them
+yourself; the switch only decides whether Tusi uses them.
 
 Settings → Services → Route controls how the three translation slots
 (primary, backup, and local) are used:
@@ -99,12 +105,13 @@ keys are stored in the macOS Keychain rather than profile preferences, and each
 service has a connection test.
 
 Jev's page holds a separate API key and Test Connection button. Choosing Smart tone sends
-the source text to Jev once when translation starts, then uses the chosen Casual,
-Standard, or Formal preset for that request, including retries and higher-tier results.
+the start of the source text (up to 2,000 characters) to Jev once when translation starts,
+then uses the chosen Casual, Standard, or Formal preset for that request, including retries
+and higher-tier results.
 If the key is missing, Jev is unavailable, or the decision is unclear, translation
 continues with Standard. The Jev connection test sends a fixed sample sentence, not your
 draft. Translation-service connection tests use the same protocol negotiation as real
-translations and send at most two short requests. Automatic update checks run at startup
+translations and send at most three short requests. Automatic update checks run at startup
 and every six hours while enabled.
 
 History retains both local and online versions, including the host and model that answered.

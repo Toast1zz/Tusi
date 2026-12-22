@@ -204,7 +204,6 @@ final class TranslationEngine: ObservableObject {
     private let storage: TranslationStorage
     private let clipboard: TranslationClipboard
     private var preferences = Set<AnyCancellable>()
-    private var restoringHistory = false
     @Published private(set) var historyFileUntrusted = false
     @Published private var draftError: String?
     @Published private var historyError: String?
@@ -316,7 +315,7 @@ final class TranslationEngine: ObservableObject {
             .dropFirst()
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in
-                guard let self, !self.restoringHistory else { return }
+                guard let self else { return }
                 if let request = self.request, request.selectedTone != self.settings.tone {
                     self.translate()
                 } else if self.state == .done, let restoredTone = self.restoredRecordTone, restoredTone != self.settings.tone {
@@ -572,6 +571,9 @@ final class TranslationEngine: ObservableObject {
             translate()
             return
         }
+        // The same request is already on its way. Sending it again would discard what has
+        // arrived and bill twice for one answer; stopping has its own button.
+        guard !isTranslating else { return }
         if canEscalate {
             escalate()
             return
@@ -1158,20 +1160,20 @@ final class TranslationEngine: ObservableObject {
             return
         }
 
-        outputCapped = false
-        outputLanguageMismatch = false
-        restoredFromTruncatedHistory = false
-        failureKind = nil
         // During a translation `output` is empty by design; the buffer holds everything
         // the provider already delivered. Stopping is deliberate, so that partial text
         // stays visible and copyable — finalized like a result, and marked incomplete.
-        let buffer = pending
-        pending = OutputBuffer()
-        guard let (partial, wasCapped) = Self.finalize(buffer) else {
-            interrupted = false
+        guard let (partial, wasCapped) = Self.finalize(pending) else {
+            // Nothing arrived, so nothing is left to redo: the request goes too, or a
+            // later tone or instruction change would restart what the user stopped.
+            resetResult()
             state = .idle
             return
         }
+        pending = OutputBuffer()
+        outputLanguageMismatch = false
+        restoredFromTruncatedHistory = false
+        failureKind = nil
         output = partial
         interrupted = true
         outputCapped = wasCapped
@@ -1333,7 +1335,7 @@ final class TranslationEngine: ObservableObject {
     }
 
     func retranslateIfConfigurationChanged() {
-        guard !restoringHistory, let request else { return }
+        guard let request else { return }
         if request.selectedTone != settings.tone || request.extra != settings.extraInstruction {
             translate()
         }
@@ -1343,13 +1345,15 @@ final class TranslationEngine: ObservableObject {
     /// to an earlier point and should start a fresh conversation turn.
     func restoreHistory(_ record: Record) {
         clearResult()
-        restoringHistory = true
-        defer { restoringHistory = false }
         input = record.input
         output = record.output
         sourceLabel = record.sourceLabel
         source = record.source
         target = record.target
+        // A record made with the direction flipped comes back flipped; otherwise the first
+        // tap on the direction would ask for the direction already on screen.
+        flipped = !settings.multiLanguageMode
+            && record.source.isChinese != LanguageDetector.detect(record.input).source.isChinese
         restoredRecordTone = record.tone
         versions = record.versions
         shownVersion = versions.firstIndex { $0.text == record.output } ?? max(0, versions.count - 1)

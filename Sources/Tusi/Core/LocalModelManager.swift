@@ -36,6 +36,8 @@ enum LocalModelError: LocalizedError {
 final class LocalModelManager: ObservableObject {
     enum State: Equatable {
         case disabled, starting, stopping, ready(String), failed
+        /// Enabled, but the server behind it is not ours to start, stop or watch.
+        case external
         var isBusy: Bool { self == .starting || self == .stopping }
     }
 
@@ -57,6 +59,7 @@ final class LocalModelManager: ObservableObject {
         case .starting: return L("正在加载…")
         case .stopping: return L("正在关闭…")
         case .ready: return L("已就绪")
+        case .external: return L("已启用")
         case .failed: return L("出错了，请重试")
         }
     }
@@ -75,13 +78,30 @@ final class LocalModelManager: ObservableObject {
         transition(enabled: settings.localModelEnabled, model: model, settings: settings)
     }
 
+    /// Whether there is a llama-server for this manager to control. Without one, a local
+    /// slot pointed at Ollama or LM Studio must work rather than report a missing service.
+    private func managesService(_ settings: SettingsStore) -> Bool {
+        settings.localServiceIsManaged || FileManager.default.fileExists(atPath: service.plistURL.path)
+    }
+
+    /// Called after the local page is saved: the address decides who runs the server.
+    func endpointSaved(settings: SettingsStore) {
+        guard settings.localModelEnabled, !settings.isPreview,
+              managesService(settings) == (state == .external) else { return }
+        transition(enabled: true, model: nil, settings: settings)
+    }
+
     private func transition(enabled: Bool, model: LocalTranslationModel?, settings: SettingsStore) {
         guard !isSwitching else { return }
         operationRevision += 1
         settings.setLocalModelEnabled(enabled)
         settings.setLocalModelReady(false)
-        state = enabled ? .starting : .stopping
         error = nil
+        guard settings.isPreview || managesService(settings) else {
+            state = enabled ? .external : .disabled
+            return
+        }
+        state = enabled ? .starting : .stopping
         // Preview controls are isolated from the user's real launchd service.
         if settings.isPreview {
             if let model { selectedID = model.id }
@@ -111,7 +131,10 @@ final class LocalModelManager: ObservableObject {
         selectedID = (try? await service.selectedModel().id) ?? ""
         if let settings, !selectedID.isEmpty {
             var local = settings.profiles[SettingsStore.localProfileIndex]
-            local.model = selectedID
+            // "qwen3:8b" is a model of another server, not a file this one could load.
+            if settings.localServiceIsManaged || local.model.isEmpty || local.model.lowercased().hasSuffix(".gguf") {
+                local.model = selectedID
+            }
             if local.baseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 local.baseURL = "http://127.0.0.1:8080/v1"
                 local.outputProtocolPreference = .plainText
@@ -125,6 +148,7 @@ final class LocalModelManager: ObservableObject {
     /// Refresh is read-only. It can never resurrect a service the user turned off.
     func refresh(settings: SettingsStore? = nil) async {
         guard !isSwitching, settings?.isPreview != true else { return }
+        if let settings, !managesService(settings) { return }
         let revision = operationRevision
         let catalog = (try? await service.catalog()) ?? []
         let selected = (try? await service.selectedModel().id) ?? ""

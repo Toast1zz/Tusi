@@ -43,31 +43,9 @@ struct RootView: View {
     var body: some View {
         ZStack(alignment: .top) {
             if panelState.showSettings {
-                if panelState.showShortcuts {
-                    ShortcutsView()
-                        .transition(.asymmetric(
-                            insertion: .move(edge: .trailing).combined(with: .opacity),
-                            removal: retreat(.trailing)
-                        ))
-                } else if panelState.showServiceDetail {
-                    SettingsView(mode: .service)
-                        .transition(.asymmetric(
-                            insertion: .move(edge: .trailing).combined(with: .opacity),
-                            removal: retreat(.trailing)
-                        ))
-                } else {
-                    SettingsView()
-                        .transition(.asymmetric(
-                            insertion: .move(edge: .trailing).combined(with: .opacity),
-                            removal: retreat(.trailing)
-                        ))
-                }
+                settingsPages.transition(push(from: .trailing))
             } else {
-                TranslatorView()
-                    .transition(.asymmetric(
-                        insertion: .move(edge: .leading).combined(with: .opacity),
-                        removal: retreat(.leading)
-                    ))
+                TranslatorView().transition(push(from: .leading))
             }
         }
         .frame(width: panelState.panelWidth, alignment: .top)
@@ -113,11 +91,51 @@ struct RootView: View {
         // window's bounds.
     }
 
-    /// The outgoing page's half of a page-push transition: it travels half as far and
-    /// fades while the page arriving travels the full distance, so the incoming page reads
-    /// as the one actually "doing" the transition.
-    private func retreat(_ edge: Edge) -> AnyTransition {
-        let distance = panelState.panelWidth * 0.5
-        return .offset(x: edge == .leading ? -distance : distance).combined(with: .opacity)
+    /// Settings and the pages below it, as a stack of their own. Each page has one side it
+    /// lives on, and Settings needs two: right of the translator, left of its own subpages.
+    /// Nesting gives it both — entering and leaving Settings moves this whole stack, and
+    /// moving inside it uses the inner transitions — so forward is always leftwards and
+    /// back always rightwards, at every level.
+    private var settingsPages: some View {
+        ZStack(alignment: .top) {
+            if panelState.showShortcuts {
+                ShortcutsView().transition(push(from: .trailing))
+            } else if panelState.showServiceDetail {
+                SettingsView(mode: .service).transition(push(from: .trailing))
+            } else {
+                SettingsView().transition(push(from: .leading))
+            }
+        }
+    }
+
+    /// A page that comes from `edge` and leaves towards it. Leaving, it travels half as far
+    /// and fades early while the page arriving travels the full distance, so the incoming
+    /// page reads as the one actually "doing" the transition.
+    ///
+    /// The page arriving does not fade in. Under a group opacity `.secondary` text loses its
+    /// vibrancy, so a fading page stayed dim until the push ended and then lit up at once.
+    private func push(from edge: Edge) -> AnyTransition {
+        let travel = panelState.panelWidth / 2 * (edge == .leading ? -1 : 1)
+        return .asymmetric(
+            insertion: .move(edge: edge),
+            removal: .modifier(active: LeavingPage(progress: 1, travel: travel),
+                               identity: LeavingPage(progress: 0, travel: travel))
+        )
+    }
+}
+
+/// A page on its way out, gone from sight at the halfway mark: the panel is translucent, so
+/// for as long as both pages are visible their text overlaps.
+private struct LeavingPage: ViewModifier, Animatable {
+    var progress: CGFloat
+    let travel: CGFloat
+
+    nonisolated var animatableData: CGFloat {
+        get { progress }
+        set { progress = newValue }
+    }
+
+    func body(content: Content) -> some View {
+        content.offset(x: travel * progress).opacity(1 - min(1, progress * 2))
     }
 }

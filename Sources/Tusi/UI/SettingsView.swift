@@ -100,6 +100,9 @@ struct SettingsView: View {
 
     private var testState: TestState { testStates[editingIndex] ?? .idle }
 
+    /// Whether the page push that brought this view in is over.
+    @State private var pushFinished = false
+
     // Lives in PanelState, not local @State: a trip to the Shortcuts secondary page
     // unmounts and remounts this view, which would otherwise reset the selected tab.
     private var editingIndex: Int {
@@ -118,8 +121,8 @@ struct SettingsView: View {
         editingIndex == SettingsStore.localProfileIndex
     }
 
-    /// True when the profile being edited points at a local (loopback) server — used to
-    /// hide the API Key field, since local inference servers don't take one.
+    /// True when the profile being edited points at a server on this Mac, where a key is
+    /// optional: an inference server takes none, a local proxy usually does.
     private var isCurrentProfileLocal: Bool {
         settings.profiles.indices.contains(editingIndex)
             && !editedProfile.config.requiresAuth
@@ -142,7 +145,8 @@ struct SettingsView: View {
             .modifier(SettingsHeightPart(mode: mode, padding: 18 + 6))
             // The three overview pages stay mounted and only the selected one shows, so a tab
             // change does not rebuild a page in the same pass as the click. Hidden pages
-            // report no height.
+            // report no height, and are built only once the push has finished: building all
+            // three at once held up its first frames.
             ZStack(alignment: .top) {
                 if mode == .service {
                     settingsPage(active: true) { serviceDetail }
@@ -150,16 +154,18 @@ struct SettingsView: View {
                 } else {
                     ForEach(SettingsSection.allCases, id: \.self) { section in
                         let active = section == panelState.settingsSection
-                        settingsPage(active: active) {
-                            switch section {
-                            case .services: servicesOverview
-                            case .translation: translationOverview
-                            case .general: generalOverview
+                        if active || pushFinished {
+                            settingsPage(active: active) {
+                                switch section {
+                                case .services: servicesOverview
+                                case .translation: translationOverview
+                                case .general: generalOverview
+                                }
                             }
+                            .opacity(active ? 1 : 0)
+                            .allowsHitTesting(active)
+                            .accessibilityHidden(!active)
                         }
-                        .opacity(active ? 1 : 0)
-                        .allowsHitTesting(active)
-                        .accessibilityHidden(!active)
                     }
                 }
             }
@@ -173,23 +179,20 @@ struct SettingsView: View {
         // lend its height to the one arriving (see ShortcutsHeightKey).
         .modifier(DesiredHeightCap(mode: mode, availableHeight: panelState.availableHeight))
         .task {
-            if !settings.isPreview { await localModels.refresh(settings: settings) }
+            // Everything that is not needed for the first frame waits for the push.
+            try? await Task.sleep(for: .seconds(Theme.windowResizeDuration * Theme.animationScale + 0.1))
+            guard !Task.isCancelled else { return }
+            pushFinished = true
+            guard !settings.isPreview else { return }
+            settings.refreshLaunchAtLogin()
+            await localModels.refresh(settings: settings)
         }
         .onChange(of: panelState.settingsSection) { _, _ in
             // Pages stay mounted, so a text view the user was typing in would otherwise keep
             // the keyboard while hidden.
             NSApp.keyWindow?.makeFirstResponder(nil)
             focusedField = nil
-            showKey = false
-            draft = nil
-            jevKeyDraft = nil
-            savedFlashTask?.cancel()
-            savedFlash = false
-            awaitingKeychainSave = false
-            modelListTask?.cancel()
-            modelList = .idle
-            cancelTests()
-            cancelJevTest()
+            resetEditing()
         }
         .onChange(of: settings.keychainSaveRevision) { _, _ in
             guard awaitingKeychainSave else { return }
@@ -228,17 +231,7 @@ struct SettingsView: View {
             testStates.removeAll()
         }
         .onChange(of: editingIndex) { _, _ in
-            showKey = false
-            showJevKey = false
-            draft = nil
-            jevKeyDraft = nil
-            savedFlashTask?.cancel()
-            savedFlash = false
-            awaitingKeychainSave = false
-            modelListTask?.cancel()
-            modelList = .idle
-            cancelTests()
-            cancelJevTest()
+            resetEditing()
         }
         // Leaving the page mid-recording would otherwise swallow the next keystroke
         // typed into the translator.
@@ -250,6 +243,21 @@ struct SettingsView: View {
             cancelTests()
             cancelJevTest()
         }
+    }
+
+    /// Drops everything that belongs to the service page being left.
+    private func resetEditing() {
+        showKey = false
+        showJevKey = false
+        draft = nil
+        jevKeyDraft = nil
+        savedFlashTask?.cancel()
+        savedFlash = false
+        awaitingKeychainSave = false
+        modelListTask?.cancel()
+        modelList = .idle
+        cancelTests()
+        cancelJevTest()
     }
 
     // MARK: - Overview pages
@@ -605,9 +613,8 @@ struct SettingsView: View {
                     .textSelection(.enabled)
             }
             }
-            // Local (loopback) servers take no key, so they get no key field.
-            if !isCurrentProfileLocal {
-                labeledField("API Key", focused: focusedField == .apiKey) {
+            if !(isEditingLocalSlot && isCurrentProfileLocal) {
+                labeledField(isCurrentProfileLocal ? "API Key（可选）" : "API Key", focused: focusedField == .apiKey) {
                     Image(systemName: "lock.fill")
                         .font(Theme.caption2)
                         .foregroundStyle(.secondary)
@@ -754,6 +761,7 @@ struct SettingsView: View {
         } else {
             settings.commitProfile(editedProfile, at: safeEditingIndex)
             draft = nil
+            if isEditingLocalSlot { localModels.endpointSaved(settings: settings) }
         }
         if !keyChanged || !settings.hasCredentialStorage || settings.keychainError == nil {
             awaitingKeychainSave = false
@@ -904,31 +912,34 @@ struct SettingsView: View {
             .background(RoundedRectangle(cornerRadius: Theme.radiusStandard, style: .continuous).fill(Theme.fillQuiet))
             .overlay(RoundedRectangle(cornerRadius: Theme.radiusStandard, style: .continuous).strokeBorder(Theme.strokeHairline, lineWidth: 1))
 
-            HStack {
-                Text("使用的模型").font(Theme.captionMedium).foregroundStyle(.secondary)
-                Spacer()
-                Button { Task { await localModels.refresh(settings: settings) } } label: {
-                    Image(systemName: "arrow.clockwise")
+            // Another server lists its own models; its name goes under Advanced.
+            if localModels.state != .external {
+                HStack {
+                    Text("使用的模型").font(Theme.captionMedium).foregroundStyle(.secondary)
+                    Spacer()
+                    Button { Task { await localModels.refresh(settings: settings) } } label: {
+                        Image(systemName: "arrow.clockwise")
+                    }
+                    .buttonStyle(.plain)
+                    .help("刷新模型列表")
+                    .accessibilityLabel(L("刷新模型列表"))
+                    .disabled(localModels.isSwitching)
                 }
-                .buttonStyle(.plain)
-                .help("刷新模型列表")
-                .accessibilityLabel(L("刷新模型列表"))
-                .disabled(localModels.isSwitching)
-            }
-            Picker("本地模型", selection: Binding(
-                get: { localModels.selectedID },
-                set: { localModels.select($0, settings: settings) }
-            )) {
-                Text("选择模型").tag("")
-                ForEach(localModels.models) { model in
-                    Text(model.label).tag(model.id)
+                Picker("本地模型", selection: Binding(
+                    get: { localModels.selectedID },
+                    set: { localModels.select($0, settings: settings) }
+                )) {
+                    Text("选择模型").tag("")
+                    ForEach(localModels.models) { model in
+                        Text(model.label).tag(model.id)
+                    }
                 }
+                .labelsHidden()
+                .pickerStyle(.menu)
+                .controlSize(.large)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .disabled(localModels.isSwitching || engine.isTranslating || engine.escalating || testState == .testing)
             }
-            .labelsHidden()
-            .pickerStyle(.menu)
-            .controlSize(.large)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .disabled(localModels.isSwitching || engine.isTranslating || engine.escalating || testState == .testing)
             if let error = localModels.error {
                 Text(error).font(Theme.caption).foregroundStyle(.orange)
                     .fixedSize(horizontal: false, vertical: true)
@@ -1230,66 +1241,76 @@ struct SettingsView: View {
             .buttonStyle(.plain)
 
             Disclosure(isExpanded: showAdvanced) {
-                VStack(alignment: .leading, spacing: 8) {
-                    if isEditingLocalSlot {
-                        labeledField("接口地址", focused: focusedField == .baseURL) {
-                            TextField("接口地址", text: draftBinding(\.baseURL), prompt: Self.placeholder("http://127.0.0.1:8080/v1"))
-                                .textFieldStyle(.plain).font(Theme.bodyMonospaced)
-                                .focused($focusedField, equals: .baseURL)
-                                .onSubmit(savePage)
-                        }
-                        labeledField("模型", focused: focusedField == .model) {
-                            TextField("模型", text: draftBinding(\.model), prompt: Self.placeholder("model-name"))
-                                .textFieldStyle(.plain).font(Theme.bodyMonospaced)
-                                .focused($focusedField, equals: .model)
-                                .onSubmit(savePage)
-                        }
-                    }
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack {
-                            Text("输出协议")
-                                .font(Theme.captionMedium)
-                                .foregroundStyle(.secondary)
-                            Spacer(minLength: 8)
-                            Picker("输出协议", selection: draftBinding(\.outputProtocolPreference)) {
-                                Text("自动（推荐）").tag(TranslationProtocolPreference.automatic)
-                                Text("纯文本兼容").tag(TranslationProtocolPreference.plainText)
-                            }
-                            .labelsHidden()
-                            .pickerStyle(.menu)
-                            .controlSize(.small)
-                            .accessibilityLabel("输出协议")
-                        }
-                    }
-
-                    // "优先顺序", not "路由": the request only carries OpenRouter's
-                    // `provider.order` preference list. It is not `provider.only` and does
-                    // not set `allow_fallbacks: false`, so OpenRouter may still serve the
-                    // request from a provider that isn't listed here. Calling it routing
-                    // promised a guarantee the request never asks for.
-                    labeledField(
-                        "供应商优先顺序（可选）",
-                        focused: focusedField == .providerOrder
-                    ) {
-                        TextField("供应商优先顺序（可选）", text: draftBinding(\.providerOrder), prompt: Self.placeholder("novita, together"))
-                            .textFieldStyle(.plain)
-                            .font(Theme.bodyMonospaced)
-                            .focused($focusedField, equals: .providerOrder)
-                            .onSubmit(savePage)
-                            .accessibilityLabel("供应商优先顺序（可选）")
-                    }
-                    .help(L("仅 OpenRouter 支持，多个供应商名称用逗号分隔；这些供应商会被优先尝试，都不可用时仍会回退到其他供应商"))
+                // Folded fields are not needed for the push either.
+                if showAdvanced || pushFinished {
+                    advancedFields
+                        // The stack's own 8pt spacing is above the chevron row, not inside the
+                        // fold — a collapsed `Disclosure` is zero-height, but a sibling gap is
+                        // not, and it would leave a hole under a closed section.
+                        .padding(.top, 8)
+                        .disabled(isEditingLocalSlot && localModels.isSwitching)
                 }
-                // The stack's own 8pt spacing is above the chevron row, not inside the
-                // fold — a collapsed `Disclosure` is zero-height, but a sibling gap is
-                // not, and it would leave a hole under a closed section.
-                .padding(.top, 8)
-                .disabled(isEditingLocalSlot && localModels.isSwitching)
             }
         }
         // The chevron, the fields and the panel's own height all move on this one
         // timeline.
         .motion(.layout, value: showAdvanced)
+    }
+
+    private var advancedFields: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if isEditingLocalSlot {
+                labeledField("接口地址", focused: focusedField == .baseURL) {
+                    TextField("接口地址", text: draftBinding(\.baseURL), prompt: Self.placeholder("http://127.0.0.1:8080/v1"))
+                        .textFieldStyle(.plain).font(Theme.bodyMonospaced)
+                        .focused($focusedField, equals: .baseURL)
+                        .onSubmit(savePage)
+                }
+                labeledField("模型", focused: focusedField == .model) {
+                    TextField("模型", text: draftBinding(\.model), prompt: Self.placeholder("model-name"))
+                        .textFieldStyle(.plain).font(Theme.bodyMonospaced)
+                        .focused($focusedField, equals: .model)
+                        .onSubmit(savePage)
+                }
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text("输出协议")
+                        .font(Theme.captionMedium)
+                        .foregroundStyle(.secondary)
+                    Spacer(minLength: 8)
+                    Picker("输出协议", selection: draftBinding(\.outputProtocolPreference)) {
+                        Text("自动（推荐）").tag(TranslationProtocolPreference.automatic)
+                        Text("纯文本兼容").tag(TranslationProtocolPreference.plainText)
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.menu)
+                    .controlSize(.small)
+                    .fixedSize()
+                    .accessibilityLabel("输出协议")
+                }
+            }
+
+            if !isEditingLocalSlot {
+                // "优先顺序", not "路由": the request only carries OpenRouter's
+                // `provider.order` preference list. It is not `provider.only` and does
+                // not set `allow_fallbacks: false`, so OpenRouter may still serve the
+                // request from a provider that isn't listed here. Calling it routing
+                // promised a guarantee the request never asks for.
+                labeledField(
+                    "供应商优先顺序（可选）",
+                    focused: focusedField == .providerOrder
+                ) {
+                    TextField("供应商优先顺序（可选）", text: draftBinding(\.providerOrder), prompt: Self.placeholder("novita, together"))
+                        .textFieldStyle(.plain)
+                        .font(Theme.bodyMonospaced)
+                        .focused($focusedField, equals: .providerOrder)
+                        .onSubmit(savePage)
+                        .accessibilityLabel("供应商优先顺序（可选）")
+                }
+                .help(L("仅 OpenRouter 支持，多个供应商名称用逗号分隔；这些供应商会被优先尝试，都不可用时仍会回退到其他供应商"))
+            }
+        }
     }
 
     private var jevSection: some View {
@@ -1427,8 +1448,8 @@ struct SettingsView: View {
             enabled: isEditedSlotAvailable,
             action: runTest
         )
-        .help(L("使用与翻译相同的协议策略，最多发送 2 个短测试请求"))
-        .accessibilityHint(L("使用与翻译相同的协议策略，最多发送 2 个短测试请求"))
+        .help(L("使用与翻译相同的协议策略，最多发送 3 个短测试请求"))
+        .accessibilityHint(L("使用与翻译相同的协议策略，最多发送 3 个短测试请求"))
     }
 
     private var testRow: some View {

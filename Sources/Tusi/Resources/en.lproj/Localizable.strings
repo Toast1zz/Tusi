@@ -15,13 +15,10 @@
 "与「%@」重复了" = "Conflicts with “%@”";
 
 /* MARK: - TranslatorView */
-"输入中文或任意语言，⏎ 翻译" = "Type Chinese or any language, ⏎ to translate";
-"翻译文风 · 当前模型：%@" = "Tone · Model: %@";
 "停止" = "Stop";
 "已停止" = "Stopped";
 "结果过长，已截断" = "Result too long, truncated";
 "结果语言与目标不符" = "Result isn’t in the target language";
-"⏎ 翻译" = "⏎ Translate";
 "取消固定" = "Unpin";
 "固定面板（点击外部不关闭）" = "Pin panel (stays open when you click outside)";
 "设置 (⌘,)" = "Settings (⌘,)";
@@ -34,20 +31,17 @@
 "输出协议" = "Output protocol";
 "自动（推荐）" = "Automatic (recommended)";
 "纯文本兼容" = "Plain-text compatibility";
-"自动使用已验证格式；首次不兼容时会改用纯文本并重试一次。" = "Uses a verified format automatically; on first incompatibility, retries once with plain text.";
+"API Key（可选）" = "API key (optional)";
 "供应商优先顺序（可选）" = "Provider preference order (optional)";
 "仅 OpenRouter 支持，多个供应商名称用逗号分隔；这些供应商会被优先尝试，都不可用时仍会回退到其他供应商" = "Only supported by OpenRouter; separate provider names with commas. These are tried first — if none are available, OpenRouter still falls back to another provider.";
 "隐藏" = "Hide";
 "显示" = "Show";
 "附加要求（可选）" = "Additional instructions (optional)";
 "例：commit 统一译作「提交」" = "e.g. always translate “commit” as “提交”";
-"翻译完成后自动复制" = "Copy automatically when translation finishes";
 "登录时启动" = "Launch at login";
 "自动检查更新" = "Check for updates automatically";
 "选择目标语言" = "Choose target language";
 "互换" = "Swap";
-"独立 slot，手动触发翻译时才会用到" = "A standalone slot — only used when you trigger it manually";
-"用本地模型翻译这次" = "Translate this with the local model";
 
 /* MARK: - Update checking */
 "检查更新" = "Check for Updates";
@@ -57,12 +51,7 @@
 "有新版本 %@ →" = "New version %@ →";
 "全局呼出快捷键注册失败，可能被其他应用占用；换一个组合键，或点菜单栏图标呼出" = "The global summon shortcut couldn't be registered — another app may already be using it. Try a different combination, or use the menu-bar icon instead.";
 "API Key 仅保存在本机钥匙串，只发送给你配置的 API 服务" = "Stored only in your Keychain and sent only to the API service you configure";
-"本地服务无需 API Key" = "No API key needed for local servers";
-"API Key 已保存到钥匙串" = "API key saved to Keychain";
-"返回 (Esc)" = "Back (Esc)";
-"当前为主用，优先使用这套" = "This is the primary — tried first";
 "设为主用" = "Make primary";
-"· 现在是主用失败后的备用" = "· Used as backup if the primary fails";
 "主用" = "Primary";
 "备用" = "Backup";
 "快捷键" = "Shortcuts";
@@ -73,13 +62,10 @@
 "按 Esc 取消" = "Press Esc to cancel";
 "点击后按下新的组合键" = "Click, then press a new combination";
 "测试连接" = "Test Connection";
-"会发送最多 4 个极短测试请求来检测输出兼容性" = "Sends up to 4 very short test requests to check output compatibility";
 "连接中…" = "Connecting…";
 "连接正常 · %d ms · %@" = "Connected · %d ms · %@";
 "连接正常 · %d ms" = "Connected · %d ms";
 "结构化输出" = "Structured output";
-"工具输出" = "Tool output";
-"JSON 兼容" = "JSON compatibility";
 "未配置" = "Not set";
 
 /* MARK: - TranslationEngine */
@@ -137,25 +123,18 @@
 "接口地址返回的是网页而不是 API 数据，请检查接口地址是否正确" = "The base URL returned a web page instead of API data — check that it's correct";
 "翻译历史" = "Translation History";
 "关闭历史" = "Close History";
-"刚刚" = "Just now";
-"%d 分钟前" = "%d min ago";
-"%d 小时前" = "%d hr ago";
-"%d 天前" = "%d day ago";
 "清空历史" = "Clear History";
-"翻译历史为空" = "No translation history";
 "历史仅保留部分内容" = "History only retains part of this content";
 "服务器长时间无响应，请稍后重试" = "The server did not respond for a long time — try again later";
 "服务器长时间未返回新内容，连接已中断，请重试" = "The server stopped returning content for too long — try again";
 
 "切换翻译方向" = "Switch translation direction";
-"该快捷键没有修饰键，绑定字母或数字后，输入时无法再打出这个字符" = "No modifier on this shortcut — binding a letter or digit will make it untypeable";
 
 /* MARK: - Sound preference */
 "翻译成功音效" = "Translation Completion Sound";
-"· 还需要填好下面的接口地址和模型" = "· Fill in the base URL and model below first";
 "试听翻译成功音效" = "Preview the completion sound";
 "还可以输入 %d 字" = "%d characters left";
-"「%@」没有修饰键：绑定后在输入框里就打不出这个字符了" = "“%@” has no modifier — bind it and you can no longer type that character in the input box";
+"「%@」是打字用的键：绑定后在输入框里就不起作用了" = "“%@” is a typing key — once bound, it no longer works in the input box";
 "仍然绑定" = "Bind anyway";
 "取消" = "Cancel";
 "打开设置" = "Open Settings";
@@ -172,31 +151,18 @@
 "从哪开始" = "Start with";
 "本地模型" = "Local model";
 "在线服务" = "Online service";
-"先用本地模型翻译，不满意按 ⏎ 换在线重译，两个结果都留着" = "The local model answers first; press ⏎ again for an online retranslation, and both answers are kept";
-"每次翻译都直接走在线服务" = "Every translation goes straight to an online service";
-"填好本地模型后，可以让它先翻，不满意再按 ⏎ 换在线" = "Fill in a local model and it can answer first, with ⏎ for an online second opinion";
-"目前只有本地模型可用，所有翻译都由它完成" = "Only the local model is usable right now, so it handles every translation";
 "两套在线服务" = "Two online services";
 "主用优先" = "Primary first";
 "同时请求" = "Ask both";
-"先用主用，只有它失败时才换备用" = "Uses the primary; only a failure moves to the backup";
-"两套一起问，先答完的用它 · 每次翻译计费翻倍" = "Both are asked at once and the first finished answer wins · doubles the billing per translation";
-"同时请求，两套地位相同" = "Asked at the same time — neither one is primary";
-"· 填好后可作为主用失败时的备用" = "· Once filled in, it takes over when the primary fails";
 
 /* Route start on the local slot */
-"翻译从这里开始" = "Translations start here";
 "改为先用在线" = "Start online instead";
 "设为起点" = "Make the starting point";
-"· 先用本地翻译，不满意按 ⏎ 换在线" = "· Answers first; press ⏎ again for an online retranslation";
-"还需要填好下面的接口地址和模型" = "Still needs the base URL and model below";
 
 /* Result provenance and escalation */
 "本地" = "Local";
 "在线" = "Online";
-"⏎ 换在线重译" = "⏎ retranslate online";
 "用 %@ 再翻一次，两个结果都会留着" = "Translate again with %@ — both answers are kept";
-"用更强的模型再翻一次，两个结果都会留着" = "Translate again with a stronger model — both answers are kept";
 "在线重译中…" = "Retranslating online…";
 "没能取到在线结果 · %@" = "Couldn't get an online answer · %@";
 "结果来自 %@" = "Answered by %@";
@@ -212,24 +178,17 @@
 "7 天后" = "After 7 days";
 "30 天后" = "After 30 days";
 "保留输入草稿" = "Keep input draft";
-"清除输入草稿" = "Clear input draft";
 "返回" = "Back";
 "换在线重译" = "Translate online";
-"先用本地模型翻译，再按翻译键请求在线版本" = "Start locally, then use the translate key for an online version.";
-"填好本地模型后，可以让它先翻，再请求在线版本" = "Configure a local model to translate locally first, then request an online version.";
-"两套同时请求，采用先完成的可用结果；两套均可能计费" = "Request both services and keep the first usable result. Both may charge.";
-"使用当前翻译路线的输出协议，最多发送 2 个短测试请求" = "Uses the same output protocol as translation, with up to two short test requests.";
 "输入中文或任意语言" = "Enter Chinese or any other language";
 "请求在线版本，两个结果都会留着" = "Request an online version and keep both results.";
-"撤销删除" = "Undo deletion";
 "删除" = "Delete";
-"关闭保存会删除对应的本机记录" = "Turning off saving deletes the corresponding local records.";
 "服务" = "Services";
 "通用" = "General";
 "设置分类" = "Settings category";
 "刷新模型列表" = "Refresh models";
 "选择模型" = "Select a model";
-"未找到可管理的本地翻译服务" = "No managed local translation service found";
+"未找到可管理的本地翻译服务；使用其他本地服务，请在高级选项里填写地址和模型" = "No managed local translation service found. To use another local server, enter its address and model under Advanced.";
 "服务缺少模型路径" = "The service has no model path";
 "本地服务尚未就绪" = "Local service is not ready";
 "本地服务参数不完整" = "Local service arguments are incomplete";
@@ -239,19 +198,15 @@
 "模型文件已不存在" = "The model file no longer exists";
 "正在释放当前模型…" = "Unloading current model...";
 "正在加载 %@…" = "Loading %@...";
-"正在恢复原模型…" = "Restoring previous model...";
 "切换失败：%@；恢复失败：%@" = "Switch failed: %@; recovery failed: %@";
-"切换失败，已恢复原模型：%@" = "Previous model restored after switch failure: %@";
 "原模型尚未退出，已中止加载新模型" = "Previous model has not exited; loading cancelled";
 "模型加载超时或实际模型不匹配" = "Model loading timed out or the loaded model does not match";
 "本地服务未就绪" = "Local service is not ready";
-"当前使用：%@" = "Active: %@";
-"使用与翻译相同的协议策略，最多发送 2 个短测试请求" = "Uses the same protocol strategy as translation, with up to two short test requests.";
+"使用与翻译相同的协议策略，最多发送 3 个短测试请求" = "Uses the same protocol strategy as translation, with up to three short test requests.";
 "未配置翻译服务" = "No translation service configured";
 "本地和在线都失败了 · %@" = "Both the local model and the online service failed · %@";
 "两套在线服务都失败了 · %@" = "Both online services failed · %@";
 "长按 ⏎ 重新翻译" = "Hold ⏎ to translate again";
-"松开取消 · 按住至进度完成" = "Keep holding · release to cancel";
 "重新翻译确认进度" = "Translate again confirmation progress";
 "按住回车 1.5 秒，按当前配置重新翻译；提前松手保留原回车操作" = "Hold Return for 1.5 seconds to translate again using the current configuration. Release early for the normal Return action.";
 
@@ -259,10 +214,7 @@
 "长按回车重新翻译" = "Hold Return to translate again";
 "关闭后隐藏长按提示，并恢复普通回车操作" = "Turn off to hide the hold hint and restore the normal Return action.";
 
-"翻译文风 · 当前服务：%@ · 当前模型：%@" = "Translation tone · Current provider: %@ · Current model: %@";
-
 /* MARK: - History and panel */
-"翻译文风" = "Tone";
 "今天" = "Today";
 "昨天" = "Yesterday";
 "还没有翻译记录" = "No translations yet";
@@ -271,11 +223,7 @@
 "启用本地模型" = "Enable local model";
 "正在关闭本地模型…" = "Stopping local model…";
 "使用的模型" = "Model selection";
-"关闭后保留模型文件，需要时可再次开启" = "Model files are kept while off. Turn on whenever needed.";
-"本地模型就绪后，可以让它先翻，再请求在线版本" = "Once ready, the local model can translate first, followed by an online version.";
-"本地模型已关闭，翻译将使用在线服务" = "Local model is off. Translations use online services.";
 "本地模型未启用或尚未就绪" = "The local model is off or not ready yet.";
-"当前翻译使用在线服务" = "Translations currently use online services.";
 
 /* MARK: - Settings groups */
 "翻译服务" = "Translation services";
@@ -295,6 +243,7 @@
 "正在加载…" = "Loading…";
 "正在关闭…" = "Stopping…";
 "已就绪" = "Ready";
+"已启用" = "On";
 "出错了，请重试" = "Something went wrong. Try again.";
 
 "本机读取失败，请检查磁盘空间或文件权限" = "Could not read local data. Check disk space and file permissions.";

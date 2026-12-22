@@ -183,7 +183,7 @@ struct LanguagePill: View {
 }
 
 /// Inline tone picker. A menu would make the nonactivating panel resign key.
-/// The selected glass pill moves between fixed-width labels.
+/// The selected glass pill moves between fixed-width labels (see `slidingSelection`).
 struct ToneSelector: View {
     @Binding var tone: Tone
     var resolvedTone: Tone? = nil
@@ -199,26 +199,19 @@ struct ToneSelector: View {
                 } label: {
                     WeightStableLabel(text: option.label, selected: selected,
                                       selectedFont: Theme.toneLabel, restingFont: Theme.toneLabelResting)
-                        .foregroundStyle(selected ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
                         .padding(.horizontal, 9)
                         .padding(.vertical, 3.5)
-                        .background {
-                            if selected {
-                                GlassSelectionPill().matchedGeometryEffect(id: "tonePill", in: pill)
-                            }
-                        }
+                        .matchedGeometryEffect(id: option, in: pill)
                         .contentShape(Capsule())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(SegmentButtonStyle())
                 .help(option == .automatic
                       ? (decisionNote ?? resolvedTone.map { String(format: L("Jev 选择：%@"), $0.label) } ?? option.help)
                       : option.help)
                 .accessibilityAddTraits(selected ? .isSelected : [])
             }
         }
-        .padding(2)
-        .background(Capsule().fill(Theme.fillQuiet))
-        .motion(.selection, value: tone)
+        .slidingSelection(tone, in: pill)
     }
 }
 
@@ -233,22 +226,51 @@ private struct GlassSelectionPill: View {
     }
 }
 
-/// A label whose selected state is set in a heavier weight without changing its width.
-/// The selected weight is laid out (hidden) underneath, so every option is as wide as its
-/// bold form and selecting one never nudges its neighbours — measurable in Latin scripts,
-/// where semibold runs about 2% wider than medium.
+private extension View {
+    /// The track of a segmented choice and the one pill that slides along it to the segment
+    /// marked `matchedGeometryEffect(id: selection, in: pill)`.
+    ///
+    /// The pill has to be a single view that stays. With one per segment, a change created
+    /// the new pill in place while the old one was still sliding towards it, and the two
+    /// overlapping pieces of glass flashed and refracted the text between them.
+    func slidingSelection(_ selection: some Hashable, in pill: Namespace.ID) -> some View {
+        background { GlassSelectionPill().matchedGeometryEffect(id: selection, in: pill, isSource: false) }
+            .padding(2)
+            .background(Capsule().fill(Theme.fillQuiet))
+            .motion(.selection, value: selection)
+    }
+}
+
+/// No dimming while pressed, like a native segmented control: the pill answers the click,
+/// and a label that fades first reads as a flicker.
+private struct SegmentButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View { configuration.label }
+}
+
+/// A segment's label: heavier and darker when selected, without changing its width.
+///
+/// Both forms are always laid out and only their opacity changes. That keeps every option
+/// as wide as its bold form (semibold runs about 2% wider than medium in Latin scripts),
+/// and lets the change fade: weight and hierarchical colors cannot be interpolated, so a
+/// single text kept its old look until the pill had settled and then snapped.
 struct WeightStableLabel: View {
     let text: String
     let selected: Bool
     let selectedFont: Font
     let restingFont: Font
+    var disabled = false
 
     var body: some View {
         ZStack {
-            Text(text).font(selectedFont).hidden()
-            Text(text).font(selected ? selectedFont : restingFont)
+            Text(text).font(selectedFont).foregroundStyle(.primary)
+                .opacity(selected ? 1 : 0)
+            Text(text).font(restingFont)
+                .foregroundStyle(disabled ? AnyShapeStyle(.tertiary) : AnyShapeStyle(.secondary))
+                .opacity(selected ? 0 : 1)
         }
         .fixedSize()
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(text)
     }
 }
 
@@ -591,28 +613,19 @@ struct SegmentedChoice: View {
                     onSelect(option.id)
                 } label: {
                     WeightStableLabel(text: option.label, selected: selected,
-                                      selectedFont: Theme.captionSemibold, restingFont: Theme.captionMedium)
-                        .foregroundStyle(
-                            disabled ? AnyShapeStyle(.tertiary)
-                                : selected ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary)
-                        )
+                                      selectedFont: Theme.captionSemibold, restingFont: Theme.captionMedium,
+                                      disabled: disabled)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 4)
-                        .background {
-                            if selected {
-                                GlassSelectionPill().matchedGeometryEffect(id: "choicePill", in: pill)
-                            }
-                        }
+                        .matchedGeometryEffect(id: option.id, in: pill)
                         .contentShape(Capsule())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(SegmentButtonStyle())
                 .disabled(disabled)
                 .help(option.disabledReason ?? "")
                 .accessibilityAddTraits(selected ? .isSelected : [])
             }
         }
-        .padding(2)
-        .background(Capsule().fill(Theme.fillQuiet))
-        .motion(.selection, value: selection)
+        .slidingSelection(selection, in: pill)
     }
 }

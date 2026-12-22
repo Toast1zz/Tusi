@@ -56,7 +56,10 @@ final class UpdateChecker: ObservableObject {
         check(manual: false)
         automaticTask = Task { [weak self] in
             while !Task.isCancelled {
-                do { try await Task.sleep(for: .seconds(6 * 3600)) }
+                // Wake more often than the interval and let the throttle decide. Sleeping
+                // for exactly the interval always woke just before it had passed, which
+                // made every second check a no-op.
+                do { try await Task.sleep(for: .seconds(3600)) }
                 catch { return }
                 self?.check(manual: false)
             }
@@ -78,8 +81,10 @@ final class UpdateChecker: ObservableObject {
     func check(manual: Bool) {
         guard !isPreview else { return }
         if !manual {
+            // A stamp in the future comes from a clock that was wrong and must not
+            // silence checks until that date.
             if let last = defaults.object(forKey: lastCheckKey) as? Date,
-               Date().timeIntervalSince(last) < autoInterval {
+               (0..<autoInterval).contains(Date().timeIntervalSince(last)) {
                 return
             }
         }

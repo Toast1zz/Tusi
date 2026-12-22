@@ -187,46 +187,6 @@ final class TusiTests: IsolatedPersistenceTestCase {
         XCTAssertTrue(system.contains("JSON field \"translation\""))
     }
 
-    func testForcedToolRequestBodyAllowsOnlySubmitTranslation() throws {
-        let body = TranslationService.requestBody(
-            text: "你好",
-            target: .english,
-            tone: .standard,
-            extra: "",
-            config: APIConfig(baseURL: "https://example.com/v1", apiKey: "k", model: "m"),
-            outputProtocol: .forcedToolCall
-        )
-        let tools = try XCTUnwrap(body["tools"] as? [[String: Any]])
-        XCTAssertEqual(tools.count, 1)
-        let function = try XCTUnwrap(tools[0]["function"] as? [String: Any])
-        XCTAssertEqual(function["name"] as? String, "submit_translation")
-        XCTAssertEqual(function["strict"] as? Bool, true)
-        let parameters = try XCTUnwrap(function["parameters"] as? [String: Any])
-        let properties = try XCTUnwrap(parameters["properties"] as? [String: Any])
-        XCTAssertEqual(Set(properties.keys), Set(["translation"]))
-        XCTAssertEqual(parameters["required"] as? [String], ["translation"])
-        XCTAssertEqual(parameters["additionalProperties"] as? Bool, false)
-        let choice = try XCTUnwrap(body["tool_choice"] as? [String: Any])
-        XCTAssertEqual(choice["type"] as? String, "function")
-        XCTAssertEqual((choice["function"] as? [String: String])?["name"], "submit_translation")
-        XCTAssertEqual(body["parallel_tool_calls"] as? Bool, false)
-    }
-
-    func testJSONObjectRequestBodyRequestsJSONAndExplainsExactShape() throws {
-        let body = TranslationService.requestBody(
-            text: "你好",
-            target: .english,
-            tone: .standard,
-            extra: "",
-            config: APIConfig(baseURL: "https://example.com/v1", apiKey: "k", model: "m"),
-            outputProtocol: .jsonObject
-        )
-        let responseFormat = try XCTUnwrap(body["response_format"] as? [String: String])
-        XCTAssertEqual(responseFormat["type"], "json_object")
-        let messages = try XCTUnwrap(body["messages"] as? [[String: String]])
-        XCTAssertTrue(messages[0]["content"]?.contains("JSON field \"translation\"") == true)
-    }
-
     func testOutputProtocolPreferenceDefaultsAndFlowsIntoConfig() {
         var profile = APIProfile(baseURL: "https://example.com/v1", apiKey: "k", model: "m")
         XCTAssertEqual(profile.outputProtocolPreference, .automatic)
@@ -287,87 +247,6 @@ final class TusiTests: IsolatedPersistenceTestCase {
         }
     }
 
-    func testToolAccumulatorCombinesArgumentFragmentsAndDiscardsAssistantText() throws {
-        var accumulator = TranslationToolCallAccumulator()
-        accumulator.noteAssistantContent("I will translate this now.")
-        try accumulator.append(TranslationToolCallFragment(
-            index: 0,
-            id: "call-1",
-            name: "submit_translation",
-            arguments: #"{"translation":"Hello"#
-        ))
-        try accumulator.append(TranslationToolCallFragment(
-            index: 0,
-            id: nil,
-            name: nil,
-            arguments: #" world"}"#
-        ))
-
-        XCTAssertEqual(
-            try accumulator.finalize(),
-            DecodedTranslationPayload(
-                translation: "Hello world",
-                discardedAssistantContent: true
-            )
-        )
-    }
-
-    func testToolAccumulatorAcceptsFragmentedFunctionName() throws {
-        var accumulator = TranslationToolCallAccumulator()
-        try accumulator.append(TranslationToolCallFragment(
-            index: 0,
-            id: "call-1",
-            name: "submit_",
-            arguments: nil
-        ))
-        try accumulator.append(TranslationToolCallFragment(
-            index: 0,
-            id: nil,
-            name: "translation",
-            arguments: #"{"translation":"Hello"}"#
-        ))
-
-        XCTAssertEqual(try accumulator.finalize().translation, "Hello")
-    }
-
-    func testToolAccumulatorRejectsWrongNameMultipleCallsAndMissingArguments() throws {
-        var wrongName = TranslationToolCallAccumulator()
-        try wrongName.append(TranslationToolCallFragment(
-            index: 0,
-            id: "call-1",
-            name: "other_tool",
-            arguments: #"{"translation":"Hello"}"#
-        ))
-        XCTAssertThrowsError(try wrongName.finalize()) { error in
-            XCTAssertEqual(error as? TranslationStructuredOutputError, .wrongToolName)
-        }
-
-        var multiple = TranslationToolCallAccumulator()
-        try multiple.append(TranslationToolCallFragment(
-            index: 0,
-            id: "call-1",
-            name: "submit_translation",
-            arguments: #"{"translation":"One"}"#
-        ))
-        XCTAssertThrowsError(try multiple.append(TranslationToolCallFragment(
-            index: 1,
-            id: "call-2",
-            name: "submit_translation",
-            arguments: #"{"translation":"Two"}"#
-        ))) { error in
-            XCTAssertEqual(error as? TranslationStructuredOutputError, .multipleToolCalls)
-        }
-
-        var missingArguments = TranslationToolCallAccumulator()
-        try missingArguments.append(TranslationToolCallFragment(
-            index: 0,
-            id: "call-1",
-            name: "submit_translation",
-            arguments: nil
-        ))
-        XCTAssertThrowsError(try missingArguments.finalize())
-    }
-
     func testProtocolRegistryFingerprintExcludesKeyAndTracksURLModel() {
         let first = APIConfig(baseURL: "https://api.example.com/v1", apiKey: "secret-one", model: "m")
         let otherKey = APIConfig(baseURL: "https://api.example.com/v1", apiKey: "secret-two", model: "m")
@@ -404,13 +283,13 @@ final class TusiTests: IsolatedPersistenceTestCase {
         XCTAssertEqual(initialLocal, .plainText)
         XCTAssertEqual(initialManualPlain, .plainText)
 
-        await registry.record(.forcedToolCall, for: remote, now: now)
+        await registry.record(.plainText, for: remote, now: now)
         let cached = await registry.resolve(for: remote, now: now)
         let expired = await registry.resolve(
             for: remote,
             now: now.addingTimeInterval(TranslationProtocolRegistry.timeToLive + 1)
         )
-        XCTAssertEqual(cached, .forcedToolCall)
+        XCTAssertEqual(cached, .plainText)
         XCTAssertEqual(expired, .strictJSONSchema)
     }
 
@@ -2335,32 +2214,6 @@ final class TusiTests: IsolatedPersistenceTestCase {
         }
     }
 
-    func testToolStreamCombinesArgumentsAndIgnoresAssistantContent() async throws {
-        let sse = """
-        data: {"choices":[{"delta":{"content":"This text must be discarded."}}]}
-
-        data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call-1","type":"function","function":{"name":"submit_translation","arguments":"{\\\"translation\\\":\\\"Hel"}}]}}]}
-
-        data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"lo\\\"}"}}]},"finish_reason":"tool_calls"}]}
-
-        """
-        try await withMockSession(sse: sse) {
-            let config = APIConfig(baseURL: "https://example.com/v1", apiKey: "k", model: "m")
-            var pieces: [String] = []
-            for try await piece in TranslationService.stream(
-                text: "你好",
-                target: .english,
-                tone: .standard,
-                extra: "",
-                config: config,
-                outputProtocol: .forcedToolCall
-            ) {
-                pieces.append(piece)
-            }
-            XCTAssertEqual(pieces, ["Hello"])
-        }
-    }
-
     func testStructuredStreamRejectsPartialEnvelopeWithoutPublishingRawContent() async throws {
         let sse = """
         data: {"choices":[{"delta":{"content":"{\\\"translation\\\":\\\"partial"}}]}
@@ -2676,7 +2529,7 @@ final class TusiTests: IsolatedPersistenceTestCase {
                 _ = try await TranslationService.testConnection(config: config)
                 XCTFail("expected incompatible response error")
             } catch {
-                XCTAssertEqual(error as? TranslationError, .truncatedStream)
+                XCTAssertEqual(error as? TranslationError, .webPage)
             }
         }
     }

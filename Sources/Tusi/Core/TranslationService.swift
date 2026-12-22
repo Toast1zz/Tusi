@@ -20,7 +20,11 @@ enum TranslationError: LocalizedError, Equatable {
     case invalidResponse
     case invalidURL
     case insecureURL
+    /// The address answered with a website: a base URL that is missing `/v1`, usually.
+    case webPage
     case localModelUnavailable
+    /// `0` marks an error the service reported inside a 200 stream, where there is no
+    /// HTTP failure to name.
     case http(Int, String)
 
     var errorDescription: String? {
@@ -41,10 +45,13 @@ enum TranslationError: LocalizedError, Equatable {
             return L("接口地址无效，请检查设置")
         case .insecureURL:
             return L("远程接口必须使用 HTTPS，本机地址可使用 HTTP")
+        case .webPage:
+            return L("接口地址返回的是网页而不是 API 数据，请检查接口地址是否正确")
         case .localModelUnavailable:
             return L("本地模型未启用或尚未就绪")
         case .http(let code, let message):
             switch code {
+            case 0: return message.isEmpty ? L("翻译失败") : message
             case 401: return L("API Key 无效或已过期 (401)")
             case 402: return L("账户余额不足 (402)")
             case 429: return L("请求过于频繁，稍后再试 (429)")
@@ -66,7 +73,7 @@ enum TranslationError: LocalizedError, Equatable {
             return code >= 500
         case .truncatedStream, .watchdogTimeout:
             return true
-        case .emptyKey, .emptyResponse, .invalidResponse, .invalidURL, .insecureURL, .localModelUnavailable:
+        case .emptyKey, .emptyResponse, .invalidResponse, .invalidURL, .insecureURL, .webPage, .localModelUnavailable:
             return false
         }
     }
@@ -91,16 +98,37 @@ enum TranslationService {
     )
 
     /// A URLSession that never forwards Authorization, cookies, or a POST body across
-    /// origins. Translation and Jev both send bearer keys; they must share this policy.
+    /// origins, and keeps nothing on disk. Translation and Jev both send bearer keys;
+    /// they must share this policy.
+    ///
+    /// The `.default` configuration writes to the shared URL cache, which stores each
+    /// request whole — bearer key and source text — in plain text under ~/Library/Caches.
     static func makeSecureSession(
         timeoutIntervalForRequest: TimeInterval,
         timeoutIntervalForResource: TimeInterval
     ) -> URLSession {
-        let config = URLSessionConfiguration.default
+        let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = timeoutIntervalForRequest
         config.timeoutIntervalForResource = timeoutIntervalForResource
         config.httpShouldSetCookies = false
+        config.urlCache = nil
+        config.httpCookieStorage = nil
+        config.urlCredentialStorage = nil
         return URLSession(configuration: config, delegate: redirectDelegate, delegateQueue: nil)
+    }
+
+    /// Deletes the request cache that versions up to 1.21.1 left behind (see
+    /// `makeSecureSession`). The files go, not just their rows: a deleted SQLite row
+    /// stays readable in the file.
+    static func removeLegacyRequestCache(
+        in caches: URL? = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first,
+        bundleID: String? = Bundle.main.bundleIdentifier
+    ) {
+        guard let caches, let bundleID, !bundleID.isEmpty else { return }
+        let directory = caches.appendingPathComponent(bundleID, isDirectory: true)
+        for name in ["Cache.db", "Cache.db-wal", "Cache.db-shm", "fsCachedData"] {
+            try? FileManager.default.removeItem(at: directory.appendingPathComponent(name))
+        }
     }
 
     /// The session every request goes through. Tests swap in a mock-backed session
@@ -224,10 +252,9 @@ enum TranslationService {
             request.setValue("Tusi/\(version)", forHTTPHeaderField: "User-Agent")
             request.setValue(sessionID.uuidString, forHTTPHeaderField: "x-opencode-session")
         }
-        // Local (loopback) endpoints — Ollama, LM Studio, llama.cpp-server — don't need
-        // a Bearer token and often object to one they never asked for; only send auth to
-        // endpoints that actually require it.
-        if config.requiresAuth {
+        // A local server (Ollama, LM Studio, llama.cpp-server) usually has no key and gets
+        // no header; a local proxy (one-api, LiteLLM) does have one.
+        if !apiKey.isEmpty {
             request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
         }
         request.httpBody = try JSONSerialization.data(withJSONObject: applyProviderOrder(body, config: config))
@@ -340,12 +367,12 @@ enum TranslationService {
         tone: Tone,
         extra: String,
         config: APIConfig,
-        outputProtocol: TranslationOutputProtocol
+        outputProtocol: TranslationOutputProtocol,
+        sendsTemperature: Bool = true
     ) -> [String: Any] {
         var body: [String: Any] = [
             "model": config.model.trimmingCharacters(in: .whitespacesAndNewlines),
             "stream": true,
-            "temperature": 0.3,
             "messages": chatMessages(
                 text: text,
                 target: target,
@@ -354,6 +381,7 @@ enum TranslationService {
                 outputProtocol: outputProtocol
             ),
         ]
+        if sendsTemperature { body["temperature"] = 0.3 }
         for (key, value) in outputProtocol.requestAdditions {
             body[key] = value
         }
@@ -377,7 +405,9 @@ enum TranslationService {
         outputProtocol: TranslationOutputProtocol? = nil
     ) -> AsyncThrowingStream<String, Error> {
         let requestSessionID = sessionID ?? UUID()
-        return AsyncThrowingStream(bufferingPolicy: .bufferingOldest(256)) { continuation in
+        // Unbounded is safe: the parser stops a stream at `maxRawBytes`. A bounded buffer
+        // failed fast services whenever the main actor was busy for a moment.
+        return AsyncThrowingStream { continuation in
             // Detached: the SSE read + per-chunk JSON decode runs on the cooperative
             // pool instead of the caller's actor (the caller is the main actor), so a
             // fast or large stream never janks the panel. `continuation` is Sendable;
@@ -400,20 +430,16 @@ enum TranslationService {
             let task = Task.detached { [gotData, didTimeOut] in
                 var structuredAttempt = false
                 do {
-                    func performAttempt(_ selectedProtocol: TranslationOutputProtocol) async throws {
+                    func performAttempt(_ selectedProtocol: TranslationOutputProtocol, sendsTemperature: Bool) async throws {
                         structuredAttempt = selectedProtocol != .plainText
-                        func deliver(_ piece: String) throws {
-                            if case .dropped = continuation.yield(piece) {
-                                throw TranslationError.invalidResponse
-                            }
-                        }
                         let body = requestBody(
                             text: text,
                             target: target,
                             tone: tone,
                             extra: extra,
                             config: config,
-                            outputProtocol: selectedProtocol
+                            outputProtocol: selectedProtocol,
+                            sendsTemperature: sendsTemperature
                         )
                         var streamRequest = try makeRequest(config: config, body: body, sessionID: requestSessionID)
                         streamRequest.setValue("text/event-stream", forHTTPHeaderField: "Accept")
@@ -434,17 +460,22 @@ enum TranslationService {
                             // Only fixed diagnostic labels are public. Provider messages
                             // can echo input or credentials and must remain private.
                             Log.translation.error("HTTP rejected: status=\(http.statusCode, privacy: .public) reason=\(reason.rawValue, privacy: .public) host=\(config.displayHost, privacy: .public)")
-                            throw TranslationError.http(http.statusCode, message)
+                            throw Self.httpError(status: http.statusCode, body: errorBody)
                         }
 
                         var parser = StreamParser(outputProtocol: selectedProtocol)
                         var lineData = Data()
+                        // Whatever arrived before the first event. If no event ever comes,
+                        // this is the service's real answer.
+                        var preamble = Data()
                         func handle(_ line: Data) throws -> Bool {
                             let result = try parser.process(String(decoding: line, as: UTF8.self))
-                            if let text = result.text { try deliver(text) }
-                            if result.madeProgress {
-                                gotData.withLock { $0 = true }
-                                lastChunkAt.withLock { $0 = Date() }
+                            if let text = result.text { continuation.yield(text) }
+                            if result.madeProgress { gotData.withLock { $0 = true } }
+                            if result.isAlive { lastChunkAt.withLock { $0 = Date() } }
+                            if !parser.sawEvent, preamble.count < 8192 {
+                                preamble.append(line.prefix(8192))
+                                preamble.append(0x0A)
                             }
                             return result.done
                         }
@@ -466,14 +497,13 @@ enum TranslationService {
                             if lineData.last == 0x0D { lineData.removeLast() }
                             _ = try handle(lineData)
                         }
-                        if let payload = try parser.finish(host: config.displayHost) {
-                            try deliver(payload)
-                        }
+                        if !parser.sawEvent { try Self.rejectNonStream(preamble) }
+                        if let payload = try parser.finish() { continuation.yield(payload) }
                     }
 
                     let automatic = outputProtocol == nil
                         && config.outputProtocolPreference == .automatic
-                    let selectedProtocol: TranslationOutputProtocol
+                    var selectedProtocol: TranslationOutputProtocol
                     let cacheHit: Bool
                     if let outputProtocol {
                         selectedProtocol = outputProtocol
@@ -483,29 +513,32 @@ enum TranslationService {
                         selectedProtocol = resolution.outputProtocol
                         cacheHit = resolution.cacheHit
                     }
+                    var sendsTemperature = await !protocolRegistry.rejectsTemperature(config)
                     Log.translation.info("translation protocol selected \(selectedProtocol.rawValue, privacy: .public) (cache=\(cacheHit, privacy: .public), host \(config.displayHost, privacy: .public), model \(config.model, privacy: .public))")
-                    do {
-                        try await performAttempt(selectedProtocol)
-                        if automatic {
-                            await protocolRegistry.record(selectedProtocol, for: config)
+                    // At most three requests: each pass gives up one thing the service
+                    // rejected, and neither is ever asked for again.
+                    while true {
+                        do {
+                            try await performAttempt(selectedProtocol, sendsTemperature: sendsTemperature)
+                            break
+                        } catch {
+                            if sendsTemperature, isTemperatureRejection(error) {
+                                sendsTemperature = false
+                                await protocolRegistry.recordTemperatureRejection(for: config)
+                                Log.translation.notice("temperature rejected; retrying without it (host \(config.displayHost, privacy: .public))")
+                            } else if automatic, selectedProtocol != .plainText, isOutputProtocolCompatibilityError(error) {
+                                selectedProtocol = .plainText
+                                await protocolRegistry.invalidate(for: config)
+                                Log.translation.notice("structured output incompatible; retrying once with plain text (host \(config.displayHost, privacy: .public))")
+                            } else {
+                                throw error
+                            }
+                            gotData.withLock { $0 = false }
+                            lastChunkAt.withLock { $0 = Date() }
                         }
-                        Log.translation.info("translation protocol completed \(selectedProtocol.rawValue, privacy: .public) (host \(config.displayHost, privacy: .public))")
-                    } catch {
-                        guard automatic,
-                              selectedProtocol != .plainText,
-                              isOutputProtocolCompatibilityError(error)
-                        else {
-                            throw error
-                        }
-                        await protocolRegistry.invalidate(for: config)
-                        gotData.withLock { $0 = false }
-                        lastChunkAt.withLock { $0 = Date() }
-                        didTimeOut.withLock { $0 = false }
-                        Log.translation.notice("structured output incompatible; retrying once with plain text (host \(config.displayHost, privacy: .public))")
-                        try await performAttempt(.plainText)
-                        await protocolRegistry.record(.plainText, for: config)
-                        Log.translation.info("translation protocol completed plainText after compatibility fallback (host \(config.displayHost, privacy: .public))")
                     }
+                    if automatic { await protocolRegistry.record(selectedProtocol, for: config) }
+                    Log.translation.info("translation protocol completed \(selectedProtocol.rawValue, privacy: .public) (host \(config.displayHost, privacy: .public))")
                     continuation.finish()
                 } catch {
                     // A watchdog cancellation is a timeout, not a user cancel: surface it
@@ -567,15 +600,25 @@ enum TranslationService {
         return .providerRejectedRequest
     }
 
+    /// The two ways a service says "I do not know this request field".
+    private static let badRequestStatuses: Set<Int> = [400, 422]
+
+    /// Reasoning models accept only their default temperature.
+    private static func isTemperatureRejection(_ error: Error) -> Bool {
+        guard case .http(let code, let message) = error as? TranslationError else { return false }
+        return badRequestStatuses.contains(code) && message.lowercased().contains("temperature")
+    }
+
     private static func isOutputProtocolCompatibilityError(_ error: Error) -> Bool {
         if case .http(let code, let message) = error as? TranslationError {
-            return code == 400 && httpFailureReason(status: code, message: message) != .missingOpenCodeSession
+            return badRequestStatuses.contains(code)
+                && httpFailureReason(status: code, message: message) != .missingOpenCodeSession
         }
         guard let structured = error as? TranslationStructuredOutputError else {
             return false
         }
         switch structured {
-        case .invalidEnvelope, .emptyTranslation, .outputTooLarge, .multipleToolCalls, .wrongToolName:
+        case .invalidEnvelope, .emptyTranslation, .outputTooLarge:
             return true
         case .modelRefusal:
             return false
@@ -623,7 +666,7 @@ enum TranslationService {
         var request = URLRequest(url: try modelsEndpoint(for: config))
         request.timeoutInterval = 10
         let apiKey = config.apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        if config.requiresAuth, !apiKey.isEmpty {
+        if !apiKey.isEmpty {
             request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
         }
         let (bytes, response) = try await session.bytes(for: request)
@@ -641,8 +684,9 @@ enum TranslationService {
             }
         }
         guard ok else {
-            throw TranslationError.http(status, parseErrorMessage(String(decoding: data, as: UTF8.self)))
+            throw httpError(status: status, body: String(decoding: data, as: UTF8.self))
         }
+        if isWebPage(String(decoding: data.prefix(256), as: UTF8.self)) { throw TranslationError.webPage }
         return try parseModelList(data)
     }
 
@@ -674,24 +718,45 @@ enum TranslationService {
             .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
     }
 
+    private static func isWebPage(_ body: String) -> Bool {
+        let start = body.drop { $0.isWhitespace }.prefix(16).lowercased()
+        return start.hasPrefix("<!doctype") || start.hasPrefix("<html")
+    }
+
+    /// The error for a rejected request. A web page behind a "not found" is a wrong base
+    /// URL; behind anything else (a proxy's 502, a 403 challenge) the status says more
+    /// than the markup.
+    private static func httpError(status: Int, body: String) -> TranslationError {
+        guard isWebPage(body) else { return .http(status, parseErrorMessage(body)) }
+        return status == 404 || status == 405 ? .webPage : .http(status, "")
+    }
+
+    /// Names what a 200 response was when it contained no stream event. Returns normally
+    /// for an empty body, which is a dropped connection.
+    private static func rejectNonStream(_ body: Data) throws {
+        let text = String(decoding: body, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        // Comment lines (": keep-alive") are part of a stream that then broke off.
+        guard !text.isEmpty, !text.hasPrefix(":") else { return }
+        if isWebPage(text) { throw TranslationError.webPage }
+        if let message = errorMessage(in: body) { throw TranslationError.http(0, message) }
+        throw TranslationError.invalidResponse
+    }
+
+    private static let maxErrorMessageCharacters = 300
+
     private static func parseErrorMessage(_ body: String) -> String {
-        guard let data = body.data(using: .utf8),
-              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-        else {
-            let trimmed = body.trimmingCharacters(in: .whitespacesAndNewlines)
-            // A JSON API returning an HTML page almost always means the base URL
-            // points at a website, not the API endpoint — surface that instead of
-            // the raw markup.
-            if trimmed.hasPrefix("<!DOCTYPE") || trimmed.hasPrefix("<html") {
-                return L("接口地址返回的是网页而不是 API 数据，请检查接口地址是否正确")
-            }
-            return trimmed.prefix(200).trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        if let error = json["error"] as? [String: Any], let message = error["message"] as? String {
-            return message
-        }
-        if let message = json["message"] as? String { return message }
-        return body.prefix(200).trimmingCharacters(in: .whitespacesAndNewlines)
+        errorMessage(in: Data(body.utf8))
+            ?? String(body.trimmingCharacters(in: .whitespacesAndNewlines).prefix(200))
+    }
+
+    /// The message in the error shapes services use: OpenAI's `{"error":{"message"}}`,
+    /// Ollama's `{"error":"…"}`, FastAPI's `{"detail":"…"}` and a bare `{"message"}`.
+    private static func errorMessage(in body: Data) -> String? {
+        guard let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any] else { return nil }
+        let nested = (json["error"] as? [String: Any])?["message"] as? String
+        guard let message = nested ?? json["error"] as? String ?? json["message"] as? String ?? json["detail"] as? String
+        else { return nil }
+        return String(message.trimmingCharacters(in: .whitespacesAndNewlines).prefix(maxErrorMessageCharacters))
     }
 
     /// One attempt's SSE payload lines, parsed and assembled into its translation.
@@ -701,19 +766,23 @@ enum TranslationService {
         struct LineResult {
             /// Plain text to deliver now.
             var text: String?
-            /// Whether the line carried model output, which re-arms the watchdog.
+            /// Whether the line carried part of the answer.
             var madeProgress = false
+            /// Whether the model is at work, on the answer or on its reasoning. Re-arms
+            /// the watchdog.
+            var isAlive = false
             /// The `[DONE]` marker.
             var done = false
         }
 
         let outputProtocol: TranslationOutputProtocol
         private(set) var sawDone = false
+        /// Whether any `data:` line arrived, i.e. this is an event stream at all.
+        private(set) var sawEvent = false
         private var sawFinish = false
         private var sawRefusal = false
         private var receivedBytes = 0
         private var structuredContent = ""
-        private var toolAccumulator = TranslationToolCallAccumulator()
         private let decoder = JSONDecoder()
 
         init(outputProtocol: TranslationOutputProtocol) {
@@ -723,6 +792,7 @@ enum TranslationService {
         mutating func process(_ rawLine: String) throws -> LineResult {
             let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
             guard line.hasPrefix("data:") else { return LineResult() }
+            sawEvent = true
             let payload = line.dropFirst(5).trimmingCharacters(in: .whitespacesAndNewlines)
             if payload == "[DONE]" {
                 sawDone = true
@@ -738,29 +808,28 @@ enum TranslationService {
             guard let choices = chunk.choices else {
                 throw TranslationError.invalidResponse
             }
-            // Usage trailers are valid metadata, not a completion marker.
-            if choices.isEmpty {
-                guard chunk.usage?.isValid == true else { throw TranslationError.invalidResponse }
-                return LineResult()
-            }
+            // Metadata: a usage trailer, or the content-filter report Azure opens with.
+            // It hides nothing, because only a finish reason or [DONE] completes a stream.
+            if choices.isEmpty { return LineResult() }
             guard choices.count == 1, let choice = choices.first,
                   choice.delta != nil || choice.finishReason != nil else {
                 throw TranslationError.invalidResponse
             }
             if let reason = choice.finishReason, !reason.isEmpty {
-                switch reason {
-                case "stop": break
-                case "tool_calls" where outputProtocol == .forcedToolCall: break
-                case "length": throw TranslationError.truncatedStream
+                switch reason.lowercased() {
+                case "stop", "eos", "eos_token", "stop_sequence", "end_turn": break
+                case "length", "insufficient_system_resource": throw TranslationError.truncatedStream
                 case "content_filter": throw TranslationStructuredOutputError.modelRefusal
                 default: throw TranslationError.invalidResponse
                 }
                 sawFinish = true
             }
             var result = LineResult()
+            result.isAlive = choice.delta?.isReasoning == true
             if let refusal = choice.delta?.refusal, !refusal.isEmpty {
                 sawRefusal = true
                 result.madeProgress = true
+                result.isAlive = true
             }
             if let piece = choice.delta?.content, !piece.isEmpty {
                 receivedBytes += piece.utf8.count
@@ -768,89 +837,58 @@ enum TranslationService {
                     throw TranslationStructuredOutputError.outputTooLarge
                 }
                 result.madeProgress = true
+                result.isAlive = true
                 switch outputProtocol {
-                case .plainText:
-                    result.text = piece
-                case .strictJSONSchema, .jsonObject:
-                    structuredContent += piece
-                case .forcedToolCall:
-                    toolAccumulator.noteAssistantContent(piece)
-                }
-            }
-            if let toolCalls = choice.delta?.toolCalls, !toolCalls.isEmpty {
-                result.madeProgress = true
-                if outputProtocol == .forcedToolCall {
-                    for toolCall in toolCalls {
-                        guard let index = toolCall.index else {
-                            throw TranslationStructuredOutputError.invalidEnvelope
-                        }
-                        try toolAccumulator.append(TranslationToolCallFragment(
-                            index: index,
-                            id: toolCall.id,
-                            name: toolCall.function?.name,
-                            arguments: toolCall.function?.arguments
-                        ))
-                    }
+                case .plainText: result.text = piece
+                case .strictJSONSchema: structuredContent += piece
                 }
             }
             return result
         }
 
         /// Validates how the stream ended. Returns the decoded translation for structured
-        /// protocols, nil for plain text (already delivered line by line).
-        mutating func finish(host: String) throws -> String? {
+        /// output, nil for plain text (already delivered line by line).
+        func finish() throws -> String? {
             guard sawDone || sawFinish else { throw TranslationError.truncatedStream }
             if sawRefusal { throw TranslationStructuredOutputError.modelRefusal }
             switch outputProtocol {
-            case .plainText:
-                return nil
-            case .strictJSONSchema, .jsonObject:
-                return try TranslationEnvelopeDecoder.decode(structuredContent)
-            case .forcedToolCall:
-                let payload = try toolAccumulator.finalize()
-                if payload.discardedAssistantContent {
-                    Log.translation.notice("discarded assistant content outside translation tool call (host \(host, privacy: .public))")
-                }
-                return payload.translation
+            case .plainText: return nil
+            case .strictJSONSchema: return try TranslationEnvelopeDecoder.decode(structuredContent)
             }
         }
     }
 
     private struct StreamChunk: Decodable {
-        struct Usage: Decodable {
-            let prompt_tokens: Int
-            let completion_tokens: Int
-            let total_tokens: Int
-
-            var isValid: Bool {
-                prompt_tokens >= 0 && completion_tokens >= 0 && total_tokens >= 0
-            }
-        }
+        /// An object with a message, or the message itself.
         struct ServiceError: Decodable {
             let message: String
+
+            private enum CodingKeys: CodingKey { case message }
+
+            init(from decoder: Decoder) throws {
+                if let text = try? decoder.singleValueContainer().decode(String.self) {
+                    message = text
+                } else {
+                    message = try decoder.container(keyedBy: CodingKeys.self).decode(String.self, forKey: .message)
+                }
+            }
         }
         struct Choice: Decodable {
             struct Delta: Decodable {
-                struct ToolCall: Decodable {
-                    struct Function: Decodable {
-                        let name: String?
-                        let arguments: String?
-                    }
-
-                    let index: Int?
-                    let id: String?
-                    let type: String?
-                    let function: Function?
-                }
-
                 let content: String?
                 let refusal: String?
-                let toolCalls: [ToolCall]?
+                /// A reasoning model's thinking, under the two names services use.
+                /// Presence is all that matters; the text is never shown.
+                let reasoningContent: String?
+                let reasoning: String?
+
+                var isReasoning: Bool { reasoningContent?.isEmpty == false || reasoning?.isEmpty == false }
 
                 enum CodingKeys: String, CodingKey {
                     case content
                     case refusal
-                    case toolCalls = "tool_calls"
+                    case reasoningContent = "reasoning_content"
+                    case reasoning
                 }
             }
             let delta: Delta?
@@ -861,7 +899,6 @@ enum TranslationService {
             }
         }
         let choices: [Choice]?
-        let usage: Usage?
         let error: ServiceError?
     }
 

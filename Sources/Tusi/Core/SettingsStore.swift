@@ -306,6 +306,14 @@ final class SettingsStore: ObservableObject {
     @Published private(set) var launchAtLoginError: String?
     private var applyingLaunchAtLogin = false
 
+    /// Follows a change made in System Settings while Tusi was running.
+    func refreshLaunchAtLogin(enabled: Bool = SMAppService.mainApp.status == .enabled) {
+        guard launchAtLogin != enabled else { return }
+        applyingLaunchAtLogin = true
+        launchAtLogin = enabled
+        applyingLaunchAtLogin = false
+    }
+
     /// Registers or unregisters the login item. On failure the previous value is
     /// returned so the property `didSet` can roll back without applying the opposite
     /// SMAppService call (a failed register must not immediately unregister).
@@ -441,10 +449,13 @@ final class SettingsStore: ObservableObject {
         for action in ShortcutAction.allCases {
             let base = "shortcut.\(action.rawValue)"
             if let display = defaults.string(forKey: "\(base).display"),
-               defaults.object(forKey: "\(base).keyCode") != nil {
+               defaults.object(forKey: "\(base).keyCode") != nil,
+               // A value out of range is a damaged preference, not a reason to crash at launch.
+               let keyCode = UInt16(exactly: defaults.integer(forKey: "\(base).keyCode")),
+               let modifiers = UInt(exactly: defaults.integer(forKey: "\(base).modifiers")) {
                 result[action] = KeyCombo(
-                    keyCode: UInt16(defaults.integer(forKey: "\(base).keyCode")),
-                    modifiers: UInt(defaults.integer(forKey: "\(base).modifiers")),
+                    keyCode: keyCode,
+                    modifiers: modifiers,
                     display: display
                 )
             } else {
@@ -500,14 +511,16 @@ final class SettingsStore: ObservableObject {
             retryable = Self.isRetryableKeychainFailure(error)
         }
 
-        let profiles = (0...localProfileIndex).map { index in
-            APIProfile(
+        let profiles = (0...localProfileIndex).map { index -> APIProfile in
+            var profile = APIProfile(
                 baseURL: defaults.string(forKey: "baseURL.\(index)") ?? "",
                 apiKey: keys[index] ?? "",
                 model: defaults.string(forKey: "model.\(index)") ?? "",
                 providerOrder: defaults.string(forKey: "providerOrder.\(index)") ?? "",
                 outputProtocolPreference: loadOutputProtocolPreference(defaults: defaults, index: index)
             )
+            if !keyApplies(to: profile, at: index, defaults: defaults) { profile.apiKey = "" }
+            return profile
         }
         return (profiles, keychainError, retryable, snapshot)
     }
@@ -655,15 +668,21 @@ final class SettingsStore: ObservableObject {
         applyLoadedKeys(keys)
     }
 
+    private static func localServerKeyFlag(_ index: Int) -> String { "localServerKey.\(index)" }
+
+    /// Whether the slot's stored key is meant for the address the slot has now. A slot on
+    /// this Mac may still have the key of the remote service it used before, and that key
+    /// must not be sent to whatever listens locally. Only one saved for it counts.
+    private static func keyApplies(to profile: APIProfile, at index: Int, defaults: UserDefaults) -> Bool {
+        profile.config.requiresAuth || defaults.bool(forKey: localServerKeyFlag(index))
+    }
+
     private func applyLoadedKeys(_ keys: [Int: String]) {
         applyingLoadedKeys = true
         defer { applyingLoadedKeys = false }
         if jevAPIKey.isEmpty, let key = keys[Self.jevKeyIndex] { jevAPIKey = key }
         for (index, profile) in profiles.enumerated() {
-            // Only backfill remote profiles: a loopback (local) profile has no key by
-            // design, and a stale key from an earlier remote configuration of the same
-            // slot must not be resurrected into it.
-            guard profile.config.requiresAuth else { continue }
+            guard Self.keyApplies(to: profile, at: index, defaults: defaults) else { continue }
             if profile.apiKey.isEmpty, let key = keys[index], !key.isEmpty {
                 profiles[index].apiKey = key
             }
@@ -702,6 +721,9 @@ final class SettingsStore: ObservableObject {
     func commitProfile(_ profile: APIProfile, at index: Int) {
         guard profiles.indices.contains(index) else { return }
         let previous = profiles[index]
+        if !isPreview {
+            defaults.set(!profile.config.requiresAuth && !profile.apiKey.isEmpty, forKey: Self.localServerKeyFlag(index))
+        }
         profiles[index] = profile
         flushPendingSaves()
         guard index != Self.localProfileIndex else { return }
@@ -757,12 +779,22 @@ final class SettingsStore: ObservableObject {
     /// Checked again at the request boundary: request snapshots retain their original
     /// configs, but cannot retain permission to use a service that was disabled.
     func permitsRequest(to config: APIConfig, slot: Int) -> Bool {
+        if Self.isManagedEndpoint(config) { return localModelEnabled && localModelReady }
+        // Any other server in the local slot (Ollama, LM Studio) is run by the user, so
+        // there is no readiness to observe: the switch alone decides.
+        return slot != Self.localProfileIndex || localModelEnabled
+    }
+
+    /// The address of the llama-server Tusi starts and stops itself.
+    private static func isManagedEndpoint(_ config: APIConfig) -> Bool {
         let url = URL(string: TranslationService.normalizedBaseURLString(config.baseURL))
-        let managedEndpoint = TranslationService.isLoopback(config.displayHost) && url?.port == 8080
-        if slot == Self.localProfileIndex || managedEndpoint {
-            return localModelEnabled && localModelReady
-        }
-        return true
+        return TranslationService.isLoopback(config.displayHost) && url?.port == 8080
+    }
+
+    /// Whether the local slot uses that server, which is also what an unset address means.
+    var localServiceIsManaged: Bool {
+        let config = profiles[Self.localProfileIndex].config
+        return config.displayHost.isEmpty || Self.isManagedEndpoint(config)
     }
 
     /// Whether either online slot is filled in.
@@ -770,6 +802,12 @@ final class SettingsStore: ObservableObject {
 
     /// Whether there is any usable slot at all, the local one included.
     var isConfigured: Bool { !route.isEmpty }
+
+    /// Whether the user still has to set something up. A local model that is merely still
+    /// loading is configured, even though the route is empty until it is ready.
+    var needsSetup: Bool {
+        !isConfigured && !(localModelEnabled && profiles[Self.localProfileIndex].isUsable)
+    }
 
     /// Whether "同时请求" is a real choice right now: both online slots filled in. A
     /// loopback URL in either slot is fine — it is usually a local proxy to a remote

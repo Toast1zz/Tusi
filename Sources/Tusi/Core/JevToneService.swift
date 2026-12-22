@@ -34,6 +34,9 @@ enum JevToneService {
         return productionSession
     }
 
+    /// Enough to judge a register by, without sending a whole document for one word back.
+    static let maxCharacters = 2_000
+
     private struct Request: Encodable {
         let model = "jev-latest"
         let state: String
@@ -78,10 +81,10 @@ enum JevToneService {
         var request = URLRequest(url: endpoint)
         request.httpMethod = "POST"
         request.timeoutInterval = 5
-        request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        request.setValue("Bearer \(key.trimmingCharacters(in: .whitespacesAndNewlines))", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONEncoder().encode(Request(
-            state: text,
+            state: String(text.prefix(maxCharacters)),
             questions: ["tone": Question()]
         ))
 

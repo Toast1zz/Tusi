@@ -70,7 +70,7 @@ final class AuditRegressionTests: IsolatedPersistenceTestCase {
     }
 
     func testUsageTrailerAndHeartbeatPreserveCompleteTranslation() async throws {
-        for outputProtocol in [TranslationOutputProtocol.plainText, .strictJSONSchema, .jsonObject] {
+        for outputProtocol in [TranslationOutputProtocol.plainText, .strictJSONSchema] {
             let text = outputProtocol == .plainText ? "Hello" : "{\"translation\":\"Hello\"}"
             let sse = try ": heartbeat\n\n" + content(text) + finish("stop") + event(usage) + "data: [DONE]\n\n"
             try await withStream(sse) {
@@ -85,17 +85,6 @@ final class AuditRegressionTests: IsolatedPersistenceTestCase {
         try await withStream(sse) {
             do { _ = try await collect(); XCTFail("Usage is not a finish event") }
             catch { XCTAssertEqual(error as? TranslationError, .truncatedStream) }
-        }
-    }
-
-    func testForcedToolCompletionAcceptsUsageTrailer() async throws {
-        let tool: [String: Any] = ["index": 0, "id": "call-1", "type": "function",
-            "function": ["name": "submit_translation", "arguments": "{\"translation\":\"Hello\"}"]]
-        let sse = try event(["choices": [["delta": ["tool_calls": [tool]]]]])
-            + finish("tool_calls") + event(usage) + "data: [DONE]\n\n"
-        try await withStream(sse) {
-            let result = try await collect(.forcedToolCall)
-            XCTAssertEqual(result, "Hello")
         }
     }
 
@@ -115,8 +104,6 @@ final class AuditRegressionTests: IsolatedPersistenceTestCase {
     func testMalformedEventsCannotHideBehindValidChunks() async throws {
         let invalid = [
             "data: {broken-json}\n\n",
-            try event(["choices": []]),
-            try event(["choices": [], "usage": [:]]),
             try event(["unexpected": true]),
             try event(["choices": [[:]]]),
         ]

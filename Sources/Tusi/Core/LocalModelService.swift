@@ -8,6 +8,10 @@ protocol LocalModelRuntime: Sendable {
 }
 
 struct SystemLocalModelRuntime: LocalModelRuntime {
+    private static let session = TranslationService.makeSecureSession(
+        timeoutIntervalForRequest: 2, timeoutIntervalForResource: 5
+    )
+
     func isProcessRunning(_ pid: Int32) async -> Bool {
         !(kill(pid, 0) != 0 && errno == ESRCH)
     }
@@ -15,7 +19,7 @@ struct SystemLocalModelRuntime: LocalModelRuntime {
     func activeModel() async throws -> String {
         var request = URLRequest(url: URL(string: "http://127.0.0.1:8080/v1/models")!)
         request.timeoutInterval = 2
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await Self.session.data(for: request)
         struct Models: Decodable { struct Entry: Decodable { let id: String }; let data: [Entry] }
         guard (response as? HTTPURLResponse)?.statusCode == 200,
               let entries = try? JSONDecoder().decode(Models.self, from: data), entries.data.count == 1 else {
@@ -128,7 +132,7 @@ actor LocalModelService {
               args.first.map({ URL(fileURLWithPath: $0).lastPathComponent == "llama-server" }) == true,
               Self.argument("--host", in: args) == "127.0.0.1",
               Self.argument("--port", in: args) == "8080" else {
-            throw LocalModelError.message("未找到可管理的本地翻译服务")
+            throw LocalModelError.message("未找到可管理的本地翻译服务；使用其他本地服务，请在高级选项里填写地址和模型")
         }
         return value
     }
@@ -204,7 +208,7 @@ actor LocalModelService {
     func reconcile(enabled: Bool, model: LocalTranslationModel? = nil,
                    progress: @Sendable (String) async -> Void) async throws {
         guard FileManager.default.fileExists(atPath: plistURL.path) else {
-            if enabled { throw LocalModelError.message("未找到可管理的本地翻译服务") }
+            if enabled { throw LocalModelError.message("未找到可管理的本地翻译服务；使用其他本地服务，请在高级选项里填写地址和模型") }
             return
         }
         let lockURL = plistURL.deletingLastPathComponent().appendingPathComponent(".com.tusi.llamaserver.lock")

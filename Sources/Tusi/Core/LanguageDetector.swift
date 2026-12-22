@@ -130,22 +130,35 @@ enum LanguageDetector {
         let sample = String(text.prefix(400)).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !sample.isEmpty else { return (.chinese, "中") }
 
-        // Kana and Hangul are decisive: those scripts are never Chinese, even though
-        // Japanese mixes in Han characters (kanji).
-        if sample.unicodeScalars.contains(where: isKana) { return (.japanese, "日") }
-        if sample.unicodeScalars.contains(where: isHangul) { return (.korean, "한") }
+        recognizer.reset()
+        recognizer.processString(sample)
+        let dominant = recognizer.dominantLanguage
+
+        let hanCount = sample.unicodeScalars.filter(isHan).count
+        let latinWords = latinWordCount(in: sample)
+
+        // Kana and Hangul decide, unless they are outnumbered *and* the recognizer
+        // disagrees: a shop called 优の良品, or an English question about 안녕. The
+        // recognizer is dependable here — Japanese headlines with a single kana come
+        // back as Japanese with full confidence.
+        let kanaCount = sample.unicodeScalars.filter(isKana).count
+        let hangulCount = sample.unicodeScalars.filter(isHangul).count
+        if kanaCount + hangulCount > 0 {
+            let isJapanese = kanaCount >= hangulCount
+            let outnumbered = hanCount + latinWords > kanaCount + hangulCount
+            if !outnumbered || dominant == nil || dominant == (isJapanese ? .japanese : .korean) {
+                return isJapanese ? (.japanese, "日") : (.korean, "한")
+            }
+        }
 
         // Weigh Han characters against Latin words: one Han character carries roughly
         // one word of meaning, so this compares like with like for mixed-script text.
         // Ties fall to "not Chinese" — "I love 中国" reads as English with a loanword.
-        let hanCount = sample.unicodeScalars.filter(isHan).count
-        if hanCount > 0, hanCount > latinWordCount(in: sample) {
+        if hanCount > 0, hanCount > latinWords {
             return (.chinese, "中")
         }
 
-        recognizer.reset()
-        recognizer.processString(sample)
-        guard let language = recognizer.dominantLanguage else {
+        guard let language = dominant else {
             // Nothing the recognizer can name: fall back to the same default the empty
             // input takes, keeping source and label consistent.
             return (.chinese, "中")

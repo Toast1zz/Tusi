@@ -36,6 +36,19 @@ final class LocalizationCatalogTests: XCTestCase {
         }
     }
 
+    /// Removing a control and leaving its text behind is how 50 dead entries piled up.
+    func testEveryKeyIsUsedByTheApp() throws {
+        let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("Sources/Tusi")
+        let files = try XCTUnwrap(FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil))
+        var code = ""
+        for case let file as URL in files where file.pathExtension == "swift" {
+            code += try String(contentsOf: file, encoding: .utf8)
+        }
+        let keys = try Self.entries(in: sources.appendingPathComponent("Resources/en.lproj/Localizable.strings")).values.keys
+        XCTAssertEqual(keys.filter { !code.contains("\"\($0)\"") }.sorted(), [])
+    }
+
     private static func entries(in url: URL) throws -> (values: [String: String], duplicates: [String]) {
         let text = try String(contentsOf: url, encoding: .utf8)
         let pattern = try NSRegularExpression(pattern: #"^"((?:\\.|[^"\\])*)"\s*=\s*"((?:\\.|[^"\\])*)";\s*$"#, options: [.anchorsMatchLines])

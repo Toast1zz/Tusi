@@ -82,8 +82,17 @@ actor TranslationProtocolRegistry {
         save(capabilities)
     }
 
-    func removeAll() {
-        defaults.removeObject(forKey: storageKey)
+    /// Models that answered 400 to a `temperature`. A property of the model, so it does
+    /// not expire: the cost of a stale entry is the service's default temperature.
+    private var temperatureKey: String { storageKey + ".rejectsTemperature" }
+
+    func rejectsTemperature(_ config: APIConfig) -> Bool {
+        (defaults.stringArray(forKey: temperatureKey) ?? []).contains(Self.fingerprint(for: config))
+    }
+
+    func recordTemperatureRejection(for config: APIConfig) {
+        let known = defaults.stringArray(forKey: temperatureKey) ?? []
+        defaults.set(Array(([Self.fingerprint(for: config)] + known).prefix(20)), forKey: temperatureKey)
     }
 
     private func validCapability(for config: APIConfig, now: Date) -> Capability? {

@@ -28,6 +28,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    /// Opening Tusi again from Finder, Launchpad or Spotlight. It has no Dock icon and no
+    /// main window, so without this nothing at all would happen.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        panelController.show()
+        return false
+    }
+
     func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool {
         true
     }
@@ -41,6 +48,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let isPreview = settings.isPreview
         let configured = settings.isConfigured
         Log.app.debug("Tusi \(version) launched (preview=\(isPreview), configured=\(configured))")
+        if !isPreview { TranslationService.removeLegacyRequestCache() }
         LocalModelManager.shared.prepareAtLaunch(settings: settings)
         setupMainMenu()
         setupStatusItem()
@@ -59,7 +67,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 // Pressing the summon combo while recording a new one in Settings is the
                 // user typing a shortcut, not asking for the panel.
                 guard !(self?.panelController.isVisible == true && self?.panelState.recordingShortcut != nil) else { return }
-                self?.togglePanel()
+                self?.panelController.summon()
             }
         }
         registerSummonHotkey(settings.shortcut(.summon))
@@ -108,7 +116,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             .store(in: &cancellables)
 
         // First run without a usable profile: open the panel so setup is obvious.
-        if !settings.isConfigured && !(settings.localModelEnabled && settings.profiles[SettingsStore.localProfileIndex].isUsable) {
+        if settings.needsSetup {
             panelController.show()
         }
 
