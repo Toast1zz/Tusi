@@ -244,28 +244,32 @@ final class NativeLayoutTests: IsolatedPersistenceTestCase {
             let headerTop = headerScreenTop()
             animated = true
             state.settingsSection = section
-            var heights: [CGFloat] = []
+            // Every height the window takes, not the ones a poll happens to catch: on a busy
+            // CI machine two samples can be most of the animation apart.
+            let recorder = HeightRecorder(window)
             for index in 0..<35 {
                 try await Task.sleep(for: .milliseconds(16))
                 host.layoutSubtreeIfNeeded()
                 let height = window.frame.height
-                heights.append(height)
-                if [0, 6, 20].contains(index), let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) {
-                    host.cacheDisplay(in: host.bounds, to: bitmap)
-                    try bitmap.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "/tmp/tusi-transition-\(section.rawValue)-\(index).png"))
-                }
                 XCTAssertEqual(window.frame.maxY, top, accuracy: 1)
                 XCTAssertEqual(headerScreenTop(), headerTop, accuracy: 1, "Category controls must not jump")
                 trace += "\(section.rawValue),\(index),\(height),\(window.frame.maxY),\(headerScreenTop())\n"
             }
             let endHeight = window.frame.height
+            let heights = [startHeight] + recorder.heights
             XCTAssertGreaterThan(abs(startHeight - endHeight), 20, "Pages must retain distinct natural heights")
             XCTAssertEqual(endHeight, destination, accuracy: 1)
             let intermediate = heights.filter { abs($0 - startHeight) > 1 && abs($0 - endHeight) > 1 }
+            print("SETTINGS_TRANSITION \(section.rawValue) frames=\(intermediate.count)")
             XCTAssertGreaterThan(intermediate.count, 2, "Window must animate, not snap")
             let direction: CGFloat = endHeight > startHeight ? 1 : -1
             for pair in zip(heights, heights.dropFirst()) {
                 XCTAssertGreaterThanOrEqual((pair.1 - pair.0) * direction, -1, "Height must not reverse during transition")
+            }
+            // Drawing and encoding hold the main thread, so only once the window has settled.
+            if let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) {
+                host.cacheDisplay(in: host.bounds, to: bitmap)
+                try bitmap.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "/tmp/tusi-transition-\(section.rawValue).png"))
             }
         }
         try trace.write(toFile: "/tmp/tusi-settings-native-transition.csv", atomically: true, encoding: .utf8)
@@ -1012,4 +1016,19 @@ final class NativeLayoutTests: IsolatedPersistenceTestCase {
         XCTAssertFalse(state.pinned, "Only a hand drag pins the panel")
     }
 
+}
+
+/// Records each height a window takes, as it is set.
+@MainActor
+private final class HeightRecorder: NSObject {
+    private(set) var heights: [CGFloat] = []
+
+    init(_ window: NSWindow) {
+        super.init()
+        NotificationCenter.default.addObserver(self, selector: #selector(resized), name: NSWindow.didResizeNotification, object: window)
+    }
+
+    @objc private func resized(_ note: Notification) {
+        if let window = note.object as? NSWindow { heights.append(window.frame.height) }
+    }
 }
