@@ -687,7 +687,13 @@ final class NativeLayoutTests: IsolatedPersistenceTestCase {
         }
         try await Task.sleep(for: .milliseconds(200))
         let center: CGFloat = 235
+        // CI machines run with Reduce Motion on, where a page must swap in place.
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         func assertStays(_ side: String, _ seen: [CGFloat], line: UInt = #line, _ holds: (CGFloat) -> Bool) {
+            guard !reduceMotion else {
+                XCTAssertTrue(seen.allSatisfy { abs($0 - center) <= 1 }, "Reduce Motion: \(seen.map { Int($0) })", line: line)
+                return
+            }
             XCTAssertTrue(seen.contains { abs($0 - center) > 20 }, "The move must be observable", line: line)
             XCTAssertTrue(seen.allSatisfy { abs($0 - center) <= 1 || holds($0) }, "\(side): \(seen.map { Int($0) })", line: line)
         }
